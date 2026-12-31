@@ -115,6 +115,17 @@ describe('Seat locks (e2e)', () => {
     expect(await locks.lockedByOthers(['B7', 'B8'], 'other')).toEqual(['B7']);
   });
 
+  it('still sees the locks when the API is too busy to read the answer', async () => {
+    await locks.lock('owner', ['B7']);
+
+    const answer = locks.lockedByOthers(['B7']);
+    const end = Date.now() + 500;
+    while (Date.now() < end) {
+      // Keep the process busy.
+    }
+    expect(await answer).toEqual(['B7']);
+  });
+
   it('counts no seat as locked when Redis is unreachable', async () => {
     const offline = await connect('redis://localhost:1');
 

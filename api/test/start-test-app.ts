@@ -9,7 +9,6 @@ import { configureApp } from '../src/configure-app.js';
 const DATABASE_URL =
   process.env.DATABASE_URL ??
   'postgres://tickets:tickets@localhost:5433/tickets';
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6380';
 
 export interface TestApp {
   app: INestApplication;
@@ -26,7 +25,9 @@ export interface TestApp {
  * their locks are what is being tested. It gets its own database schema and
  * Redis key prefix, so your data is safe.
  */
-export async function startTestApp(): Promise<TestApp> {
+export async function startTestApp(
+  redisAddress = process.env.REDIS_URL ?? 'redis://localhost:6380',
+): Promise<TestApp> {
   const name = `test_${randomUUID().replaceAll('-', '')}`;
 
   const admin = new Client({ connectionString: DATABASE_URL });
@@ -35,7 +36,7 @@ export async function startTestApp(): Promise<TestApp> {
 
   const databaseUrl = new URL(DATABASE_URL);
   databaseUrl.searchParams.set('options', `-c search_path=${name}`);
-  const redisUrl = new URL(REDIS_URL);
+  const redisUrl = new URL(redisAddress);
   redisUrl.searchParams.set('keyPrefix', `${name}:`);
   vi.stubEnv('DATABASE_URL', databaseUrl.toString());
   vi.stubEnv('REDIS_URL', redisUrl.toString());
@@ -48,7 +49,7 @@ export async function startTestApp(): Promise<TestApp> {
   vi.unstubAllEnvs();
 
   const url = await app.getUrl();
-  const redis = new Redis(redisUrl.toString());
+  const redis = new Redis(redisUrl.toString(), { lazyConnect: true });
 
   return {
     app,

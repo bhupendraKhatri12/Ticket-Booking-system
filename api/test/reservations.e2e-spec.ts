@@ -268,6 +268,39 @@ describe('Reservations (e2e)', () => {
     });
   });
 
+  describe('when Redis is down', () => {
+    let normal: TestApp;
+
+    beforeAll(async () => {
+      normal = test;
+      test = await startTestApp('redis://localhost:1');
+    });
+
+    afterAll(async () => {
+      await test.stop();
+      test = normal;
+    });
+
+    it('keeps selling, and still sells a seat to only one of 50 buyers', async () => {
+      const buyers = Array.from({ length: 50 }, () => randomUUID());
+      for (const { status, body } of await Promise.all(
+        buyers.map((id) => reserve(['L7'], id)),
+      )) {
+        expect(status).toBe(200);
+        expect(body.secondsLeft).toBeNull();
+      }
+
+      const replies = await Promise.all(
+        buyers.map((reservationId) => buy(['L7'], { reservationId })),
+      );
+      expect(replies.filter(({ status }) => status === 201)).toHaveLength(1);
+      expect(
+        replies.filter(({ body }) => body.code === 'SEATS_TAKEN'),
+      ).toHaveLength(49);
+      expect(await test.available('L')).not.toContain('L7');
+    });
+  });
+
   it('rejects invalid requests', async () => {
     expect((await reserve(['J7'], 'not-an-id')).status).toBe(400);
     expect((await reserve([])).status).toBe(400);
