@@ -1,20 +1,23 @@
 # Ticket Booking System
 
-A concert ticket booking app with a React + TypeScript frontend and a NestJS + TypeScript backend, backed by PostgreSQL. The main design goal is that the same ticket can never be sold twice, even when many people try to book it at once.
+A concert ticket booking app with a React + TypeScript frontend and a NestJS + TypeScript backend, backed by PostgreSQL and Redis. The main design goal is that the same ticket can never be sold twice, and that nobody can take a seat while someone else is buying it.
+
+**Start here: [How booking works](docs/booking.md)** shows how a seat is reserved for 10 minutes, paid for, and protected from double-booking.
 
 ## Documentation
 
 | Document | What it covers |
 | --- | --- |
-| [Requirements](docs/requirement.md) | The original assignment brief, plus the seat map added to it |
-| [Architecture](docs/architecture.md) | Data model, API, booking flow, double-booking prevention, scaling and availability |
+| [How booking works](docs/booking.md) | Reserving and paying step by step, double-booking prevention, what happens when things go wrong, and the tests that prove it |
+| [Architecture](docs/architecture.md) | Data model, API, scaling, availability and performance |
+| [Requirements](docs/requirement.md) | The original assignment brief, plus the seat map and reservations added to it |
 
 ## Run the system
 
 You need:
 
 - [Node.js](https://nodejs.org) 22.12 or newer, which includes npm
-- [Docker](https://www.docker.com), running, for the PostgreSQL database
+- [Docker](https://www.docker.com), running, for PostgreSQL and Redis
 
 ```bash
 git clone https://github.com/bhupendraKhatri12/Ticket-Booking-system.git
@@ -31,8 +34,9 @@ Then open <http://localhost:5173>. The backend creates the tables and adds the d
 | Frontend | <http://localhost:5173> |
 | Backend API | <http://localhost:3000/api> |
 | PostgreSQL | `localhost:5433` |
+| Redis | `localhost:6380` |
 
-Press `Ctrl+C` to stop both apps, and run `npm run db:down` to stop the database.
+Press `Ctrl+C` to stop both apps, and run `npm run db:down` to stop PostgreSQL and Redis.
 
 ### Other commands
 
@@ -40,9 +44,9 @@ Run these from the root:
 
 | Command | What it does |
 | --- | --- |
-| `npm run db:reset` | Deletes all bookings and starts again with a fresh database |
+| `npm run db:reset` | Deletes all bookings and reservations and starts again with fresh databases |
 | `npm test` | Runs the backend unit tests |
-| `npm run test:e2e` | Runs the booking tests against PostgreSQL, including the race conditions (needs `npm run db:up`) |
+| `npm run test:e2e` | Runs the reservation and booking tests against PostgreSQL and Redis, including the race conditions (needs `npm run db:up`) |
 | `npm run build` | Builds both apps |
 | `npm run lint` | Lints both apps |
 | `npm run dev:api` | Starts only the backend |
@@ -62,13 +66,15 @@ After `npm run db:reset`, restart `npm run dev` so that the tables are created a
 flowchart LR
     user([User]) --> web["Frontend<br/>React + Vite"]
     web -->|"/api"| api["Backend<br/>NestJS"]
-    api --> db[("PostgreSQL")]
+    api -->|"who owns a seat"| db[("PostgreSQL")]
+    api -->|"who is buying a seat"| redis[("Redis")]
     api --> pay["Simulated payment"]
 ```
 
 - **Frontend:** shows the hall as a seat map with rows and columns, refreshes it every 5 seconds and sends booking requests. Dates appear in the visitor's own time zone, and prices are always in US dollars.
-- **Backend:** checks requests, runs the booking logic and is the only part that talks to the database. It keeps no state of its own, so more copies can be added as traffic grows.
-- **PostgreSQL:** the single source of truth for who holds which seat.
+- **Backend:** checks requests, runs the booking logic and is the only part that talks to PostgreSQL and Redis. It keeps no state of its own, so more copies can be added as traffic grows.
+- **PostgreSQL:** the single source of truth for who owns which seat.
+- **Redis:** remembers for 10 minutes who is buying which seat. Sales continue without it.
 - **Simulated payment:** returns success or failure. No real provider is involved.
 
 ### Project structure
@@ -76,30 +82,33 @@ flowchart LR
 ```text
 .
 ├── api/                  NestJS backend
+│   ├── src/reservations/ 10-minute seat reservations in Redis
 │   ├── src/bookings/     Booking flow and simulated payment
 │   ├── src/tickets/      Seats and their availability
 │   ├── src/database/     Connection, transactions and schema
 │   └── test/             End-to-end tests, including race conditions
 ├── frontend/             React app
-├── docs/                 Requirements and architecture
-├── docker-compose.yml    Local PostgreSQL
+├── docs/                 How booking works, architecture and requirements
+├── docker-compose.yml    Local PostgreSQL and Redis
 └── package.json          npm workspaces and shared scripts
 ```
 
 ## How double-booking is prevented
 
-The logic is in [bookings.service.ts](api/src/bookings/bookings.service.ts), with comments on each step. A booking has three steps:
+A seat is protected from the moment a buyer reserves it:
 
-1. **Hold:** a short transaction locks the chosen seats with `FOR UPDATE` and reserves them for 2 minutes. If two people want the same seat, the second waits a few milliseconds and is then told it's taken. If any chosen seat is taken, nothing is held.
-2. **Pay:** no transaction is open, so a slow payment never blocks other buyers.
+1. **Reserve:** Redis locks the chosen seats for one buyer, all of them or none. The lock deletes itself after 10 minutes, even if the buyer freezes or leaves the page open.
+2. **Pay:** a short PostgreSQL transaction locks the seats' rows with `FOR UPDATE` and holds them for this booking. Seats that someone else has reserved or bought are refused before any payment. The payment then runs outside the transaction, so a slow one never blocks other buyers.
 3. **Confirm:** a second short transaction completes the sale only if every seat still belongs to this booking. Otherwise the payment is refunded.
 
 Two more safeguards back this up:
 
-- **One row per seat:** each seat has a single `booking_id`, so the database can't record two owners.
+- **One row per seat:** each seat has a single `booking_id`, so PostgreSQL can't record two owners, even if Redis is down.
 - **Idempotency keys:** a double click or network retry returns the original booking instead of making a second one.
 
-The [end-to-end tests](api/test/bookings.e2e-spec.ts) send 100 simultaneous requests for the same seat and check that exactly one succeeds. Another 90 buyers then ask for overlapping groups of seats: no seat is sold twice, nobody gets part of an order, and nobody who missed out is charged.
+The [end-to-end tests](api/test) include 100 people reserving the same seat, 100 people buying the same seat, and 50 people trying to buy a seat while its owner pays. Each time, exactly one person gets it.
+
+**[How booking works](docs/booking.md)** has the full flow with diagrams, code and examples.
 
 ## Availability, scale and performance
 
@@ -117,6 +126,9 @@ These parts are a design, not something this repo runs. [Architecture](docs/arch
 | SQL without an ORM | The locking is the core of the app, so it should be easy to see and review | Queries and row types are written by hand |
 | One row per seat | Simple to lock, and the database itself allows only one booking per seat | More rows than keeping a count per tier |
 | Wait for a locked seat instead of skipping it | If the other booking falls through, the seat is still sold to someone | Many buyers after one seat queue briefly, and everyone must lock seats in the same order to avoid deadlocks |
+| Reservations in Redis | Fast, and each one deletes itself after 10 minutes, so a buyer who leaves can't block a seat | One more service to run, and reservations are lost if it restarts |
+| Keep selling when Redis is down | An outage of a helper shouldn't stop all sales | Until it is back, someone else can be faster while a buyer is paying |
+| Say only that a seat can't be booked, not that it is reserved | Simple for buyers, and it doesn't reveal what others are doing | Buyers aren't told that the seat might become free again |
 | Hold seats, then take payment | A slow payment doesn't keep database locks open | Holds need an expiry time, and a very late payment may need a refund |
 | Buyers choose exact seats on a map | Familiar from cinema booking, and buyers know where they will sit | Popular seats attract many buyers at once, and those who miss out must choose again |
 | General Admission seats are numbered too | One map and one booking flow for every tier | Differs from the usual meaning of general admission, where you sit or stand anywhere |
@@ -127,6 +139,7 @@ These parts are a design, not something this repo runs. [Architecture](docs/arch
 
 ### Known limits
 
-- There are no user accounts. The page offers demo users, and the API trusts the `userId` it is sent.
+- There are no user accounts. The page offers demo users, and the API trusts the `userId` it is sent. One person could also block many seats by making many reservations.
+- The web page doesn't use reservations yet: it books in one click, and shows seats that others have reserved as taken. Reserving works through the [API](docs/booking.md#step-1-reserve).
 - There is one event in one demo hall of 12 rows and 20 columns: row A is Front Row, row B is VIP, and rows C to L are General Admission.
 - The frontend has no automated tests.

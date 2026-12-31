@@ -51,3 +51,14 @@ This part is not in the original brief. It was added while building the project.
 - **Layout:** the stage is at the top, and each tier has a heading with its price above its rows.
 - **Seat states:** available, selected and taken seats look different, and taken seats can't be selected.
 - **Booking:** users click the exact seats they want, and the order lists them by row and column.
+
+## Added Requirement - Seat Reservations
+
+This part is not in the original brief. It was added while building the project.
+
+- **Reserving:** a buyer reserves seats before paying. The reservation is a lock in Redis that deletes itself after 10 minutes.
+- **No one else:** while the reservation exists, nobody else can reserve or buy those seats.
+- **Paying:** a successful payment marks the seats as sold in Postgres.
+- **Leaving:** if the buyer freezes, leaves, or keeps the page open without paying, the seats become free again after the 10 minutes.
+- **Message:** other buyers are told that the seat can't be booked now because it has already been booked or purchased. They are not told that it is only reserved.
+- **Redis failure:** if Redis fails, Postgres still refuses to sell the same seat twice.
