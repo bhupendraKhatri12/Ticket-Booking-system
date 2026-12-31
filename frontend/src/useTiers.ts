@@ -1,20 +1,34 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchTiers, type Tier } from './api'
 
 const REFRESH_MS = 5000
 
-/** Loads ticket availability and keeps it fresh while the page is open. */
+/** Loads the seats and keeps them fresh while the page is open. */
 export function useTiers() {
   const [tiers, setTiers] = useState<Tier[]>()
   const [isOffline, setIsOffline] = useState(false)
+  const lastSent = useRef(0)
+  const lastShown = useRef(0)
 
   const refresh = useCallback(async () => {
+    // A slow, older answer must not overwrite a newer one, or seats that were
+    // just booked would look free again. Compare with the last answer shown, not
+    // the last request sent: if answers take longer than REFRESH_MS, there is
+    // always a newer request on its way.
+    const id = ++lastSent.current
     try {
-      setTiers(await fetchTiers())
-      setIsOffline(false)
+      const latest = await fetchTiers()
+      if (id > lastShown.current) {
+        lastShown.current = id
+        setTiers(latest)
+        setIsOffline(false)
+      }
     } catch {
       // Keep showing the last known availability.
-      setIsOffline(true)
+      if (id > lastShown.current) {
+        lastShown.current = id
+        setIsOffline(true)
+      }
     }
   }, [])
 

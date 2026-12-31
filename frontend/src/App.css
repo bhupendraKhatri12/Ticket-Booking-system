@@ -1,7 +1,7 @@
 main {
   display: grid;
   gap: 24px;
-  max-width: 1000px;
+  max-width: 1140px;
   margin: 0 auto;
   padding: 40px 20px;
 }
@@ -12,12 +12,7 @@ h1 {
 }
 
 h2 {
-  margin-bottom: 12px;
   font-size: 1.125rem;
-}
-
-h3 {
-  font-size: 1rem;
 }
 
 .muted {
@@ -27,79 +22,174 @@ h3 {
 
 form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
+  grid-template-columns: minmax(0, 1fr) 300px;
   gap: 24px;
   align-items: start;
 }
 
-.tiers {
-  display: grid;
-  gap: 12px;
-}
-
-.tier,
-.summary {
+.panel {
   padding: 16px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--surface);
 }
 
-.tier-main {
-  display: grid;
-  grid-template-columns: 1fr auto auto;
-  gap: 20px;
-  align-items: center;
-}
-
-.price {
-  font-size: 1.125rem;
-  font-weight: 600;
-}
-
-.stepper {
+.panel-header {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  justify-content: space-between;
+  margin-bottom: 16px;
 }
 
-.stepper output {
-  width: 40px;
+/* The seat map is always dark, like a hall with the lights down. */
+.seats {
+  --text: #f4f4f6;
+  --muted: #b9b9c0;
+  --surface: #333337;
+  --border: #55555b;
+  --accent: #6cc4f5;
+  --stage: #4ba9dc;
+  --free: #4fbfa5;
+  --taken: #e2605a;
+
+  color: var(--text);
+}
+
+/* On narrow screens the map scrolls sideways and the row letters stay in view. */
+.hall {
+  overflow-x: auto;
+}
+
+.hall-inner {
+  width: max-content;
+  margin: 0 auto;
+}
+
+.stay-in-view {
+  position: sticky;
+  right: 12px;
+  left: 12px;
+}
+
+.stage {
+  margin-bottom: 8px;
   text-align: center;
-  font-variant-numeric: tabular-nums;
 }
 
-.stepper button {
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+.stage svg {
+  display: block;
+  width: 300px;
+  margin: 4px auto 0;
+}
+
+.hall table {
+  border-collapse: collapse;
+}
+
+.hall th,
+.hall td {
+  padding: 2px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+  text-align: center;
+}
+
+.hall thead td,
+.hall th[scope='row'] {
+  position: sticky;
+  left: 0;
+  width: 32px;
+  background: var(--surface);
+}
+
+.hall .tier {
+  padding: 18px 0 8px;
+  color: var(--text);
+  font-size: 0.875rem;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.tier small {
+  margin-left: 8px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* The line under each tier's name, with some room before its first row. */
+.tier::after {
+  content: '';
+  display: block;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.seat {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
   background: none;
   cursor: pointer;
 }
 
-button:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.seat:hover:enabled {
+  background: rgb(255 255 255 / 0.14);
 }
 
-details {
-  margin-top: 12px;
+.seat-icon {
+  width: 24px;
+  height: 20px;
+  fill: none;
+  stroke: var(--free);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.seat-icon.selected {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.seat-icon.taken {
+  stroke: var(--taken);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
   font-size: 0.875rem;
 }
 
-summary {
-  width: fit-content;
-  color: var(--accent);
-  cursor: pointer;
+.legend li {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+.primary:disabled {
+  opacity: 0.45;
 }
 
 .labels {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 160px;
   margin-top: 8px;
-  overflow-y: auto;
 }
 
 .labels li {
@@ -115,10 +205,6 @@ summary {
   gap: 14px;
 }
 
-.summary h2 {
-  margin: 0;
-}
-
 .lines {
   display: grid;
   gap: 6px;
@@ -126,7 +212,12 @@ summary {
 
 .lines li {
   display: flex;
+  gap: 12px;
   justify-content: space-between;
+}
+
+.lines .muted {
+  display: block;
 }
 
 .lines .total {
@@ -180,21 +271,14 @@ select {
   background: var(--error-bg);
 }
 
-@media (max-width: 760px) {
-  main {
-    padding: 24px 16px;
-  }
-
+@media (max-width: 1080px) {
   form {
     grid-template-columns: minmax(0, 1fr);
   }
+}
 
-  .tier-main {
-    grid-template-columns: 1fr auto;
-    gap: 12px;
-  }
-
-  .stepper {
-    grid-column: 1 / -1;
+@media (max-width: 600px) {
+  main {
+    padding: 24px 12px;
   }
 }

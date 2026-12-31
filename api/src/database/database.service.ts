@@ -16,6 +16,10 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
     connectionString: process.env.DATABASE_URL ?? DEFAULT_URL,
     max: 20,
     connectionTimeoutMillis: 5_000,
+    // If this process stalls in the middle of a transaction, PostgreSQL ends it
+    // and frees its locks. Otherwise buyers waiting for those seats would use up
+    // every connection. No transaction here waits for anything but the database.
+    idle_in_transaction_session_timeout: 2_000,
   });
 
   async onModuleInit() {
@@ -49,6 +53,12 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
   async transaction<T>(work: (tx: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     let broken: Error | undefined;
+    // The pool only listens for errors on idle connections. Without a listener,
+    // losing this one between two queries would crash the process.
+    const onConnectionLost = (error: Error) => {
+      broken = error;
+    };
+    client.on('error', onConnectionLost);
     try {
       await client.query('BEGIN');
       const result = await work(client);
@@ -60,6 +70,7 @@ export class DatabaseService implements OnModuleInit, OnApplicationShutdown {
       });
       throw error;
     } finally {
+      client.off('error', onConnectionLost);
       // Passing an error discards the connection instead of reusing it.
       client.release(broken);
     }

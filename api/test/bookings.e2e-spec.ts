@@ -1,26 +1,16 @@
-import { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
-import { Client } from 'pg';
-import { AppModule } from '../src/app.module.js';
 import { PaymentService } from '../src/bookings/payment.service.js';
-import { configureApp } from '../src/configure-app.js';
 import { DatabaseService } from '../src/database/database.service.js';
+import { startTestApp, type TestApp } from './start-test-app.js';
 
-// These tests need the real PostgreSQL ("npm run db:up"), because its row locks
-// are what is being tested. They use their own schema, so your data is safe.
-const DATABASE_URL =
-  process.env.DATABASE_URL ??
-  'postgres://tickets:tickets@localhost:5433/tickets';
-const SCHEMA = `test_${randomUUID().replaceAll('-', '')}`;
-
-const VIP_STOCK = 20;
+const SEATS_PER_ROW = 20;
 
 interface Reply {
   status: number;
   body: {
     id: string;
     code?: string;
+    seats?: string[];
     status: string;
     totalCents: number;
     tickets: string[];
@@ -28,14 +18,14 @@ interface Reply {
 }
 
 describe('Bookings (e2e)', () => {
-  let admin: Client;
-  let app: INestApplication;
+  let test: TestApp;
   let db: DatabaseService;
   let payments: PaymentService;
   let url: string;
+  let available: TestApp['available'];
 
   const book = async (
-    items: Record<string, number>,
+    seats: string[],
     {
       key = randomUUID() as string,
       paymentOutcome = 'success',
@@ -46,10 +36,7 @@ describe('Bookings (e2e)', () => {
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify({
         userId: 'user-1',
-        items: Object.entries(items).map(([tier, quantity]) => ({
-          tier,
-          quantity,
-        })),
+        seats,
         paymentOutcome,
       }),
     });
@@ -59,34 +46,14 @@ describe('Bookings (e2e)', () => {
     };
   };
 
-  const available = async (tier: string): Promise<number> => {
-    const response = await fetch(`${url}/api/tickets`);
-    const { tiers } = (await response.json()) as {
-      tiers: { code: string; availableTickets: string[] }[];
-    };
-    return tiers.find(({ code }) => code === tier)!.availableTickets.length;
-  };
-
   const withStatus = (replies: Reply[], status: number) =>
     replies.filter((reply) => reply.status === status);
 
   beforeAll(async () => {
-    admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`CREATE SCHEMA ${SCHEMA}`);
-
-    const testUrl = new URL(DATABASE_URL);
-    testUrl.searchParams.set('options', `-c search_path=${SCHEMA}`);
-    vi.stubEnv('DATABASE_URL', testUrl.toString());
-
-    const module = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-    app = configureApp(module.createNestApplication());
-    await app.listen(0);
-    url = await app.getUrl();
-    db = app.get(DatabaseService);
-    payments = app.get(PaymentService);
+    test = await startTestApp();
+    ({ url, available } = test);
+    db = test.app.get(DatabaseService);
+    payments = test.app.get(PaymentService);
   });
 
   beforeEach(async () => {
@@ -98,30 +65,50 @@ describe('Bookings (e2e)', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
-    await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
-    await admin.end();
-    vi.unstubAllEnvs();
+    await test?.stop();
   });
 
-  it('lists the three tiers with their prices', async () => {
+  it('lists every seat by row and number, from front to back', async () => {
     const response = await fetch(`${url}/api/tickets`);
-    expect(await response.json()).toMatchObject({
-      tiers: [
-        { code: 'VIP', priceCents: 10000, total: VIP_STOCK },
-        { code: 'FRONT_ROW', priceCents: 5000 },
-        { code: 'GA', priceCents: 1000 },
-      ],
+    const { tiers } = (await response.json()) as {
+      tiers: { code: string; priceCents: number; seats: { row: string }[] }[];
+    };
+
+    expect(tiers).toMatchObject([
+      { code: 'FRONT_ROW', priceCents: 5000 },
+      { code: 'VIP', priceCents: 10000 },
+      { code: 'GA', priceCents: 1000 },
+    ]);
+    expect(tiers[1].seats).toHaveLength(SEATS_PER_ROW);
+    expect(tiers[1].seats[6]).toEqual({
+      label: 'B7',
+      row: 'B',
+      number: 7,
+      available: true,
     });
+    const rows = tiers.flatMap(({ seats }) => seats.map(({ row }) => row));
+    expect([...new Set(rows)].join('')).toBe('ABCDEFGHIJKL');
   });
 
-  it('books several tiers at once and charges the right total', async () => {
-    const { status, body } = await book({ VIP: 2, GA: 3 });
+  it('books the chosen seats and charges the right total', async () => {
+    const { status, body } = await book(['C10', 'B7', 'B8', 'C9']);
 
     expect(status).toBe(201);
-    expect(body).toMatchObject({ status: 'CONFIRMED', totalCents: 23000 });
-    expect(body.tickets).toHaveLength(5);
-    expect(await available('VIP')).toBe(VIP_STOCK - 2);
+    expect(body).toMatchObject({ status: 'CONFIRMED', totalCents: 22000 });
+    expect(body.tickets).toEqual(['B7', 'B8', 'C9', 'C10']);
+    expect(await available('B')).toHaveLength(SEATS_PER_ROW - 2);
+    expect(await available('B')).not.toContain('B7');
+  });
+
+  it('says which seats are taken, and books none of the others', async () => {
+    await book(['B7']);
+    const { status, body } = await book(['B6', 'B7', 'B8']);
+
+    expect(status).toBe(409);
+    expect(body).toMatchObject({ code: 'SEATS_TAKEN', seats: ['B7'] });
+    expect(await available('B')).toEqual(
+      expect.arrayContaining(['B6', 'B8']) as string[],
+    );
   });
 
   describe('when many people book at the same time', () => {
@@ -132,56 +119,80 @@ describe('Bookings (e2e)', () => {
       refund: ReturnType<typeof vi.spyOn>,
     ) => {
       const codes = withStatus(replies, 409).map(({ body }) => body.code);
-      expect(new Set(codes)).toEqual(new Set(['NOT_ENOUGH_TICKETS']));
+      expect(new Set(codes)).toEqual(new Set(['SEATS_TAKEN']));
       expect(refund).not.toHaveBeenCalled();
     };
 
-    it('sells each ticket exactly once', async () => {
+    it('sells a seat to only one of 100 buyers', async () => {
       const refund = vi.spyOn(payments, 'refund');
       const replies = await Promise.all(
-        Array.from({ length: 100 }, () => book({ VIP: 1 })),
+        Array.from({ length: 100 }, () => book(['B7'])),
       );
 
-      const sold = withStatus(replies, 201).flatMap(({ body }) => body.tickets);
-      expect(sold).toHaveLength(VIP_STOCK);
-      expect(new Set(sold).size).toBe(VIP_STOCK);
-      expect(withStatus(replies, 409)).toHaveLength(100 - VIP_STOCK);
+      expect(withStatus(replies, 201)).toHaveLength(1);
+      expect(withStatus(replies, 409)).toHaveLength(99);
       expectLosersNeverPaid(replies, refund);
-      expect(await available('VIP')).toBe(0);
+      expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
-    it('never sells part of an order', async () => {
+    it('never sells part of an order, or a seat twice, when orders overlap', async () => {
       const refund = vi.spyOn(payments, 'refund');
-      const replies = await Promise.all(
-        Array.from({ length: 40 }, () => book({ VIP: 3, FRONT_ROW: 1 })),
+      // Buyer n wants seats n, n+1 and n+2, so everyone overlaps with others.
+      const orders = Array.from({ length: 90 }, (_, i) =>
+        [0, 1, 2].map((offset) => `B${((i + offset) % SEATS_PER_ROW) + 1}`),
       );
+      const replies = await Promise.all(orders.map((seats) => book(seats)));
 
       const confirmed = withStatus(replies, 201);
       expect(confirmed.length).toBeGreaterThan(0);
+      // Anything else, such as a 500, would mean a deadlock.
+      expect(confirmed.length + withStatus(replies, 409).length).toBe(90);
       for (const { body } of confirmed) {
-        expect(body.tickets).toHaveLength(4);
+        expect(body.tickets).toHaveLength(3);
       }
       const sold = confirmed.flatMap(({ body }) => body.tickets);
       expect(new Set(sold).size).toBe(sold.length);
-      expect(await available('VIP')).toBe(VIP_STOCK - confirmed.length * 3);
+      expect(await available('B')).toHaveLength(SEATS_PER_ROW - sold.length);
       expectLosersNeverPaid(replies, refund);
     });
+  });
+
+  it('frees a seat if a transaction gets stuck while holding its lock', async () => {
+    let unstick!: () => void;
+    const stuckForever = new Promise<void>((resolve) => (unstick = resolve));
+    let onLocked!: () => void;
+    const locked = new Promise<void>((resolve) => (onLocked = resolve));
+
+    const stuck = db.transaction(async (tx) => {
+      await tx.query(`SELECT 1 FROM tickets WHERE label = 'B7' FOR UPDATE`);
+      onLocked();
+      await stuckForever;
+      await tx.query('SELECT 1');
+    });
+    await locked;
+
+    // Without the timeout this would wait forever.
+    expect((await book(['B7'])).status).toBe(201);
+
+    unstick();
+    await expect(stuck).rejects.toThrow();
+    expect((await book(['B8'])).status).toBe(201);
   });
 
   describe('when a request is repeated with the same key', () => {
     it('returns the original booking', async () => {
       const key = randomUUID();
-      const first = await book({ VIP: 1 }, { key });
-      const second = await book({ VIP: 1 }, { key });
+      const first = await book(['B7'], { key });
+      const second = await book(['B7'], { key });
 
       expect(second).toEqual(first);
-      expect(await available('VIP')).toBe(VIP_STOCK - 1);
+      expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
     it('creates one booking even if the copies arrive together', async () => {
       const key = randomUUID();
       const replies = await Promise.all(
-        Array.from({ length: 10 }, () => book({ VIP: 1 }, { key })),
+        Array.from({ length: 10 }, () => book(['B7'], { key })),
       );
 
       const ids = withStatus(replies, 201).map(({ body }) => body.id);
@@ -189,28 +200,28 @@ describe('Bookings (e2e)', () => {
       for (const { body } of withStatus(replies, 409)) {
         expect(body.code).toBe('BOOKING_IN_PROGRESS');
       }
-      expect(await available('VIP')).toBe(VIP_STOCK - 1);
+      expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
     it('rejects a different order', async () => {
       const key = randomUUID();
-      await book({ VIP: 1 }, { key });
-      const { status, body } = await book({ VIP: 2 }, { key });
+      await book(['B7'], { key });
+      const { status, body } = await book(['B8'], { key });
 
       expect(status).toBe(422);
       expect(body.code).toBe('IDEMPOTENCY_KEY_REUSED');
     });
   });
 
-  it('puts tickets back on sale when the payment fails', async () => {
+  it('puts seats back on sale when the payment fails', async () => {
     const key = randomUUID();
     const failing = { key, paymentOutcome: 'failure' };
-    const { status, body } = await book({ VIP: 2 }, failing);
+    const { status, body } = await book(['B7', 'B8'], failing);
 
     expect(status).toBe(402);
     expect(body.code).toBe('PAYMENT_FAILED');
-    expect(await available('VIP')).toBe(VIP_STOCK);
-    expect((await book({ VIP: 2 }, failing)).status).toBe(402);
+    expect(await available('B')).toHaveLength(SEATS_PER_ROW);
+    expect((await book(['B7', 'B8'], failing)).status).toBe(402);
   });
 
   describe('when a hold runs out during payment', () => {
@@ -225,38 +236,41 @@ describe('Bookings (e2e)', () => {
       );
     };
 
-    it('refunds the first buyer if someone else took a ticket', async () => {
+    it('refunds the first buyer if someone else took a seat', async () => {
       const refund = vi.spyOn(payments, 'refund');
       let faster: Reply | undefined;
       vi.spyOn(payments, 'charge').mockImplementationOnce(async () => {
         await expireHolds();
-        faster = await book({ VIP: 1 });
+        faster = await book(['B7']);
         return true;
       });
 
-      const slower = await book({ VIP: 2 });
+      const slower = await book(['B7', 'B8']);
 
       expect(faster?.status).toBe(201);
       expect(slower.status).toBe(409);
       expect(slower.body.code).toBe('HOLD_EXPIRED');
       expect(refund).toHaveBeenCalledOnce();
-      expect(await available('VIP')).toBe(VIP_STOCK - 1);
+      expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
-    it('still completes the booking if the tickets are free', async () => {
+    it('still completes the booking if the seats are free', async () => {
       vi.spyOn(payments, 'charge').mockImplementationOnce(async () => {
         await expireHolds();
         return true;
       });
 
-      expect((await book({ VIP: 2 })).status).toBe(201);
-      expect(await available('VIP')).toBe(VIP_STOCK - 2);
+      expect((await book(['B7', 'B8'])).status).toBe(201);
+      expect(await available('B')).toHaveLength(SEATS_PER_ROW - 2);
     });
   });
 
   it('rejects invalid requests', async () => {
-    expect((await book({ VIP: 0 })).status).toBe(400);
-    expect((await book({ VIP: 1 }, { key: '' })).status).toBe(400);
+    expect((await book([])).status).toBe(400);
+    expect((await book(['B7'], { key: '' })).status).toBe(400);
+    const { status, body } = await book(['B7', 'Z99']);
+    expect(status).toBe(400);
+    expect(body.code).toBe('UNKNOWN_SEATS');
     expect((await fetch(`${url}/api/bookings/not-an-id`)).status).toBe(400);
     expect((await fetch(`${url}/api/bookings/${randomUUID()}`)).status).toBe(
       404,

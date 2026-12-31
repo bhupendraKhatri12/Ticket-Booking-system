@@ -1,17 +1,23 @@
-export type TierCode = 'VIP' | 'FRONT_ROW' | 'GA'
 export type PaymentOutcome = 'success' | 'failure'
 
+export interface Seat {
+  /** Row and number together, for example B7. */
+  label: string
+  row: string
+  number: number
+  available: boolean
+}
+
 export interface Tier {
-  code: TierCode
+  code: string
   name: string
   priceCents: number
-  total: number
-  availableTickets: string[]
+  seats: Seat[]
 }
 
 export interface BookingRequest {
   userId: string
-  items: { tier: TierCode; quantity: number }[]
+  seats: string[]
   paymentOutcome: PaymentOutcome
 }
 
@@ -26,11 +32,14 @@ export interface Booking {
 export class ApiError extends Error {
   readonly status: number
   readonly code?: string
+  /** The seats someone else took, when that is why a booking failed. */
+  readonly takenSeats: string[]
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, takenSeats: string[] = []) {
     super(message)
     this.status = status
     this.code = code
+    this.takenSeats = takenSeats
   }
 }
 
@@ -51,7 +60,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
   const body = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(response.status, body?.message ?? 'Something went wrong.', body?.code)
+    throw new ApiError(
+      response.status,
+      body?.message ?? 'Something went wrong.',
+      body?.code,
+      body?.seats,
+    )
   }
   return body as T
 }

@@ -9,10 +9,16 @@ import {
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { IS_AVAILABLE_SQL } from '../database/schema.js';
+import { SeatLocksService } from '../reservations/seat-locks.service.js';
+import {
+  missingFrom,
+  seatsTaken,
+  unknownSeats,
+} from '../tickets/seat-errors.js';
 import type { CreateBooking } from './create-booking.schema.js';
 import { PaymentService } from './payment.service.js';
 
-/** How long tickets stay reserved while the customer pays. */
+/** How long seats stay reserved while the customer pays. */
 const HOLD_SECONDS = 120;
 
 type BookingStatus = 'PENDING' | 'CONFIRMED' | 'PAYMENT_FAILED' | 'EXPIRED';
@@ -21,29 +27,37 @@ export interface Booking {
   id: string;
   userId: string;
   status: BookingStatus;
-  items: CreateBooking['items'];
   totalCents: number;
-  /** Labels of the booked tickets. Empty unless the booking is confirmed. */
+  /** Labels of the booked seats, such as B7. Empty unless the booking is confirmed. */
   tickets: string[];
   createdAt: Date;
 }
 
 /**
- * Books tickets in three steps:
+ * Books seats in three steps:
  *
- *   1. hold    - short transaction: lock free tickets and reserve them
+ *   1. hold    - short transaction: lock the chosen seats and reserve them
  *   2. pay     - no transaction, so a slow payment never keeps rows locked
  *   3. confirm - short transaction: turn the hold into a sale, or release it
+ *
+ * Seats that someone else has reserved in Redis are refused in step 1. If Redis is
+ * down or a reservation has run out, the hold still lets only one buyer through.
  */
 @Injectable()
 export class BookingsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly payments: PaymentService,
+    private readonly locks: SeatLocksService,
   ) {}
 
   async create(request: CreateBooking, idempotencyKey: string) {
-    const hold = await this.holdTickets(request, idempotencyKey);
+    // Ask before the transaction starts, so that no transaction waits for Redis.
+    const reservedByOthers = await this.locks.lockedByOthers(
+      request.seats,
+      request.reservationId,
+    );
+    const hold = await this.hold(request, idempotencyKey, reservedByOthers);
     if (hold.isRepeat) {
       return this.replay(hold.bookingId);
     }
@@ -78,12 +92,11 @@ export class BookingsService {
       `SELECT id,
               user_id AS "userId",
               status,
-              items,
               total_cents AS "totalCents",
               created_at AS "createdAt",
               ARRAY(SELECT label FROM tickets
                     WHERE booking_id = bookings.id AND status = 'BOOKED'
-                    ORDER BY id) AS tickets
+                    ORDER BY seat_row, seat_number) AS tickets
        FROM bookings
        WHERE id = $1`,
       [id],
@@ -94,18 +107,22 @@ export class BookingsService {
     return rows[0];
   }
 
-  /** Step 1. Either every requested ticket is held, or none are. */
-  private holdTickets(request: CreateBooking, idempotencyKey: string) {
+  /** Step 1. Either every requested seat is held, or none are. */
+  private hold(
+    request: CreateBooking,
+    idempotencyKey: string,
+    reservedByOthers: string[],
+  ) {
     const fingerprint = JSON.stringify(request);
 
     return this.db.transaction(async (tx) => {
-      const totalCents = await this.priceOf(tx, request.items);
+      const totalCents = await this.priceOf(tx, request.seats);
 
       // The unique key makes retries safe. If the same request is already
       // running, this INSERT waits for it and then inserts nothing.
       const inserted = await tx.query<{ id: string }>(
         `INSERT INTO bookings (idempotency_key, request_fingerprint, user_id,
-                               items, total_cents, expires_at)
+                               seats, total_cents, expires_at)
          VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
          ON CONFLICT (idempotency_key) DO NOTHING
          RETURNING id`,
@@ -113,7 +130,7 @@ export class BookingsService {
           idempotencyKey,
           fingerprint,
           request.userId,
-          JSON.stringify(request.items),
+          request.seats,
           totalCents,
           HOLD_SECONDS,
         ],
@@ -134,10 +151,14 @@ export class BookingsService {
         return { bookingId: existing.rows[0].id, totalCents, isRepeat: true };
       }
 
-      const bookingId = inserted.rows[0].id;
-      for (const item of request.items) {
-        await this.holdTier(tx, bookingId, item);
+      // Only now, because a repeated request must get its original answer, even
+      // if someone else has reserved the seats since then.
+      if (reservedByOthers.length > 0) {
+        throw seatsTaken(reservedByOthers);
       }
+
+      const bookingId = inserted.rows[0].id;
+      await this.holdSeats(tx, bookingId, request.seats);
       return { bookingId, totalCents, isRepeat: false };
     });
   }
@@ -145,73 +166,68 @@ export class BookingsService {
   /**
    * This is where double-booking is prevented.
    *
-   * - FOR UPDATE locks the chosen rows until the transaction ends, so no other
-   *   transaction can take them. Postgres also re-checks the WHERE clause on
-   *   the newest version of a row once it has the lock, so a ticket that was
-   *   sold a moment ago is not picked from an old snapshot.
-   * - SKIP LOCKED makes competing buyers take different tickets instead of
-   *   queueing for the same ones. As nobody waits here, buyers can't deadlock.
+   * - FOR UPDATE locks the chosen seats until the transaction ends. If two
+   *   people want the same seat, the second waits a few milliseconds for the
+   *   first. Postgres then re-checks the WHERE clause on the newest version of
+   *   the row, sees that the seat is held, and leaves it out.
+   * - ORDER BY id makes everyone lock seats in the same order. Without it, two
+   *   buyers could each hold a seat the other is waiting for (a deadlock).
    *
-   * Trade-off: tickets locked by a booking that then fails look unavailable for
-   * a moment, so a buyer can be told "not enough tickets" slightly too early.
+   * Trade-off: buyers wait instead of using SKIP LOCKED. Skipping would treat a
+   * locked seat as taken even if the other booking then fails, so two buyers with
+   * overlapping seats could both be turned away and the seat left unsold.
    */
-  private async holdTier(
-    tx: PoolClient,
-    bookingId: string,
-    { tier, quantity }: CreateBooking['items'][number],
-  ) {
-    const held = await tx.query(
+  private async holdSeats(tx: PoolClient, bookingId: string, seats: string[]) {
+    const held = await tx.query<{ label: string }>(
       `WITH picked AS (
          SELECT id
          FROM tickets
-         WHERE tier = $1 AND ${IS_AVAILABLE_SQL}
+         WHERE label = ANY($1) AND ${IS_AVAILABLE_SQL}
          ORDER BY id
-         LIMIT $2
-         FOR UPDATE SKIP LOCKED
+         FOR UPDATE
        )
        UPDATE tickets
        SET status = 'HELD',
-           booking_id = $3,
-           held_until = (SELECT expires_at FROM bookings WHERE id = $3)
+           booking_id = $2,
+           held_until = (SELECT expires_at FROM bookings WHERE id = $2)
        FROM picked
-       WHERE tickets.id = picked.id`,
-      [tier, quantity, bookingId],
+       WHERE tickets.id = picked.id
+       RETURNING tickets.label`,
+      [seats, bookingId],
     );
 
-    if (held.rowCount !== quantity) {
+    const taken = missingFrom(held.rows, seats);
+    if (taken.length > 0) {
       // Throwing rolls back the whole transaction: no partial orders, and the
       // idempotency key is free to be used again.
-      throw new ConflictException({
-        code: 'NOT_ENOUGH_TICKETS',
-        message: 'Not enough tickets are left for this booking.',
-        tier,
-      });
+      throw seatsTaken(taken);
     }
   }
 
   /**
    * Step 3, after a successful payment. Returns false if the hold ran out and
-   * any of the tickets went to someone else.
+   * any of the seats went to someone else.
    */
   private async confirm(bookingId: string): Promise<boolean> {
     try {
       await this.db.transaction(async (tx) => {
-        const booking = await tx.query<{ quantity: number }>(
+        const booking = await tx.query<{ seatCount: number }>(
           `UPDATE bookings
            SET status = 'CONFIRMED'
            WHERE id = $1 AND status = 'PENDING'
-           RETURNING (SELECT sum((item->>'quantity')::int)::int
-                      FROM jsonb_array_elements(items) AS item) AS quantity`,
+           RETURNING cardinality(seats) AS "seatCount"`,
           [bookingId],
         );
         const sold = await tx.query(
-          `UPDATE tickets
+          `${LOCK_HELD_SEATS_SQL}
+           UPDATE tickets
            SET status = 'BOOKED', held_until = NULL
-           WHERE booking_id = $1 AND status = 'HELD'`,
+           FROM held
+           WHERE tickets.id = held.id`,
           [bookingId],
         );
-        // Sell only if we still own every ticket that was paid for.
-        if (sold.rowCount !== booking.rows[0]?.quantity) {
+        // Sell only if we still own every seat that was paid for.
+        if (sold.rowCount !== booking.rows[0]?.seatCount) {
           throw new HoldLostError();
         }
       });
@@ -224,7 +240,7 @@ export class BookingsService {
     }
   }
 
-  /** Puts a booking's held tickets back on sale. Never touches sold tickets. */
+  /** Puts a booking's held seats back on sale. Never touches sold seats. */
   private release(bookingId: string, status: 'PAYMENT_FAILED' | 'EXPIRED') {
     return this.db.transaction(async (tx) => {
       const booking = await tx.query(
@@ -235,9 +251,11 @@ export class BookingsService {
         return;
       }
       await tx.query(
-        `UPDATE tickets
+        `${LOCK_HELD_SEATS_SQL}
+         UPDATE tickets
          SET status = 'AVAILABLE', booking_id = NULL, held_until = NULL
-         WHERE booking_id = $1 AND status = 'HELD'`,
+         FROM held
+         WHERE tickets.id = held.id`,
         [bookingId],
       );
     });
@@ -273,20 +291,33 @@ export class BookingsService {
   }
 
   /** Prices always come from the database, never from the client. */
-  private async priceOf(tx: PoolClient, items: CreateBooking['items']) {
-    const { rows } = await tx.query<{ code: string; priceCents: number }>(
-      'SELECT code, price_cents AS "priceCents" FROM tiers',
+  private async priceOf(tx: PoolClient, seats: string[]) {
+    const { rows } = await tx.query<{ label: string; priceCents: number }>(
+      `SELECT tickets.label, tiers.price_cents AS "priceCents"
+       FROM tickets JOIN tiers ON tiers.code = tickets.tier
+       WHERE tickets.label = ANY($1)`,
+      [seats],
     );
-    const prices = new Map(rows.map((row) => [row.code, row.priceCents]));
-    return items.reduce((total, { tier, quantity }) => {
-      const price = prices.get(tier);
-      if (price === undefined) {
-        throw new Error(`Tier ${tier} has no price`);
-      }
-      return total + price * quantity;
-    }, 0);
+    const unknown = missingFrom(rows, seats);
+    if (unknown.length > 0) {
+      throw unknownSeats(unknown);
+    }
+    return rows.reduce((total, { priceCents }) => total + priceCents, 0);
   }
 }
+
+/**
+ * Locks a booking's held seats in the same order as holdSeats, so that finishing
+ * one booking can't deadlock with another that is taking over its expired hold.
+ */
+const LOCK_HELD_SEATS_SQL = `
+  WITH held AS (
+    SELECT id FROM tickets
+    WHERE booking_id = $1 AND status = 'HELD'
+    ORDER BY id
+    FOR UPDATE
+  )
+`;
 
 class HoldLostError extends Error {}
 
@@ -294,7 +325,8 @@ const paymentFailed = () =>
   new HttpException(
     {
       code: 'PAYMENT_FAILED',
-      message: 'The payment failed. Your tickets were released.',
+      message:
+        "The payment failed and you haven't been charged. Please try again.",
     },
     HttpStatus.PAYMENT_REQUIRED,
   );

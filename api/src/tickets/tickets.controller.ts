@@ -7,6 +7,6 @@ export class TicketsController {
 
   @Get()
   async list() {
-    return { tiers: await this.tickets.listAvailability() };
+    return { tiers: await this.tickets.listSeats() };
   }
 }
