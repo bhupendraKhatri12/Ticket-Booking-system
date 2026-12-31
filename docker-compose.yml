@@ -1,0 +1,20 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: tickets
+      POSTGRES_PASSWORD: tickets
+      POSTGRES_DB: tickets
+    ports:
+      # 5433 on the host, so it doesn't clash with a Postgres you already run on 5432.
+      - '5433:5432'
+    volumes:
+      - db-ticketing:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U tickets -d tickets']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  db-ticketing:

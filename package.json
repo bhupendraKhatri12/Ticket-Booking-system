@@ -1,0 +1,27 @@
+{
+  "name": "ticket-booking-system",
+  "version": "0.0.0",
+  "private": true,
+  "workspaces": [
+    "api",
+    "frontend"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others --names api,frontend --prefix-colors blue,green \"npm run dev:api\" \"npm run dev:frontend\"",
+    "dev:api": "npm run start:dev --workspace api",
+    "dev:frontend": "npm run dev --workspace frontend",
+    "build": "npm run build --workspaces",
+    "lint": "npm run lint --workspaces",
+    "test": "npm run test --workspaces --if-present",
+    "test:e2e": "npm run test:e2e --workspace api",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down --volumes && npm run db:up"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

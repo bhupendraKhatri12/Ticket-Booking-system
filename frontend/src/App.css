@@ -1,0 +1,200 @@
+main {
+  display: grid;
+  gap: 24px;
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+h1 {
+  font-size: 2rem;
+  line-height: 1.2;
+}
+
+h2 {
+  margin-bottom: 12px;
+  font-size: 1.125rem;
+}
+
+h3 {
+  font-size: 1rem;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 24px;
+  align-items: start;
+}
+
+.tiers {
+  display: grid;
+  gap: 12px;
+}
+
+.tier,
+.summary {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.tier-main {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 20px;
+  align-items: center;
+}
+
+.price {
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+}
+
+.stepper output {
+  width: 40px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper button {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+details {
+  margin-top: 12px;
+  font-size: 0.875rem;
+}
+
+summary {
+  width: fit-content;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 160px;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.labels li {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary {
+  display: grid;
+  gap: 14px;
+}
+
+.summary h2 {
+  margin: 0;
+}
+
+.lines {
+  display: grid;
+  gap: 6px;
+}
+
+.lines li {
+  display: flex;
+  justify-content: space-between;
+}
+
+.lines .total {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+}
+
+label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.875rem;
+}
+
+select {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.primary {
+  padding: 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.message {
+  padding: 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.success {
+  color: var(--success);
+  background: var(--success-bg);
+}
+
+.success .muted {
+  margin-top: 8px;
+  color: inherit;
+}
+
+.error {
+  color: var(--error);
+  background: var(--error-bg);
+}
+
+@media (max-width: 760px) {
+  main {
+    padding: 24px 16px;
+  }
+
+  form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tier-main {
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+  }
+
+  .stepper {
+    grid-column: 1 / -1;
+  }
+}
