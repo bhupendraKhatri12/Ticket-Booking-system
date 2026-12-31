@@ -10,6 +10,7 @@ export function useTiers() {
   const lastSent = useRef(0)
   const lastShown = useRef(0)
 
+  /** Returns the latest seats, or nothing if the server can't be reached. */
   const refresh = useCallback(async () => {
     // A slow, older answer must not overwrite a newer one, or seats that were
     // just booked would look free again. Compare with the last answer shown, not
@@ -23,6 +24,7 @@ export function useTiers() {
         setTiers(latest)
         setIsOffline(false)
       }
+      return latest
     } catch {
       // Keep showing the last known availability.
       if (id > lastShown.current) {

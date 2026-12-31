@@ -56,9 +56,10 @@ After `npm run db:reset`, restart `npm run dev` so that the tables are created a
 
 ### Things to try
 
-- **Pick seats:** click any green seat on the map. Your order shows each seat by row and column, such as B7.
-- **Failed payment:** set "Simulated payment" to "Fails" and book. The seats go back on sale.
-- **Two buyers:** open the page in two windows and pick the same seat in both. Book it in one, and within 5 seconds the other marks it as taken and removes it from the order.
+- **Reserve seats:** click any green seat on the map, then "Reserve". The seats are yours for 10 minutes, and the page counts down.
+- **Failed payment:** reserve a seat, set "Simulated payment" to "Fails" and pay. The seat stays reserved, so you can try again.
+- **Two buyers:** open the page in two windows and pick the same seat in both. Reserve it in one, and within 5 seconds the other says that it can't be booked now.
+- **Leaving:** reserve a seat and leave the page open. After 10 minutes the reservation is cancelled, and the seat is free for others.
 
 ## System architecture
 
@@ -71,7 +72,7 @@ flowchart LR
     api --> pay["Simulated payment"]
 ```
 
-- **Frontend:** shows the hall as a seat map with rows and columns, refreshes it every 5 seconds and sends booking requests. Dates appear in the visitor's own time zone, and prices are always in US dollars.
+- **Frontend:** shows the hall as a seat map with rows and columns, refreshes it every 5 seconds, and lets buyers reserve seats and pay for them. Dates appear in the visitor's own time zone, and prices are always in US dollars.
 - **Backend:** checks requests, runs the booking logic and is the only part that talks to PostgreSQL and Redis. It keeps no state of its own, so more copies can be added as traffic grows.
 - **PostgreSQL:** the single source of truth for who owns which seat.
 - **Redis:** remembers for 10 minutes who is buying which seat. Sales continue without it.
@@ -140,6 +141,5 @@ These parts are a design, not something this repo runs. [Architecture](docs/arch
 ### Known limits
 
 - There are no user accounts. The page offers demo users, and the API trusts the `userId` it is sent. One person could also block many seats by making many reservations.
-- The web page doesn't use reservations yet: it books in one click, and shows seats that others have reserved as taken. Reserving works through the [API](docs/booking.md#step-1-reserve).
 - There is one event in one demo hall of 12 rows and 20 columns: row A is Front Row, row B is VIP, and rows C to L are General Admission.
 - The frontend has no automated tests.

@@ -2,13 +2,12 @@
 
 This page explains how a seat goes from free to sold, and why it can never be sold twice or bought by someone else while a buyer is paying. For the rest of the system, see [Architecture](architecture.md). To run it, see the [README](../README.md).
 
-> **Status:** the backend does everything described here. The web page doesn't use the reservation step yet: it books in one click, and shows seats that others have reserved as taken.
-
 ## Contents
 
 - [The problem](#the-problem)
 - [What protects a seat at each moment](#what-protects-a-seat-at-each-moment)
 - [The whole flow](#the-whole-flow)
+- [What the buyer sees](#what-the-buyer-sees)
 - [Step 1: reserve](#step-1-reserve)
 - [Step 2: pay](#step-2-pay)
 - [Safe retries](#safe-retries)
@@ -76,6 +75,24 @@ sequenceDiagram
 ```
 
 Ben isn't told that B7 is only reserved. He sees the same message as for a sold seat: "Seat B7 can't be booked now. It has already been booked or purchased." If Asha doesn't pay, B7 becomes available again on his map.
+
+## What the buyer sees
+
+1. **Choose:** the buyer picks up to 10 seats on the map and clicks "Reserve".
+2. **Reserved:** the page counts down from 10:00 and offers "Pay" and "Cancel reservation". The seats can't be changed during this time.
+3. **Booked:** after a successful payment, the page shows the booking.
+
+| Situation | What the page does |
+| --- | --- |
+| Someone else took a seat first | Says that the seat can't be booked now, and keeps the other seats selected |
+| The time runs out | Says that the reservation was cancelled. Seats that are still free stay selected, so they can be reserved again; any others are named as already booked or purchased |
+| The page was frozen or asleep past the end | Shows the same message as soon as it wakes up. Clicking "Pay" at that moment charges nothing |
+| The payment fails | Says so and keeps the countdown running, so the buyer can try again |
+| The buyer refreshes the page | Continues the same reservation and countdown |
+| The answer to a payment gets lost, even with a refresh | Offers "Check again", which finds the original booking instead of paying twice |
+| Redis is down | Says that seats can't be held at the moment, and still lets the buyer pay |
+
+The countdown on the page is only for the buyer. The backend ends the reservation by itself, whatever the page does. The code is in [useReservation.ts](../frontend/src/useReservation.ts), [useBooking.ts](../frontend/src/useBooking.ts) and [App.tsx](../frontend/src/App.tsx).
 
 ## Step 1: reserve
 
@@ -190,7 +207,7 @@ If the payment fails, the hold in PostgreSQL is released but the reservation in 
 
 Networks lose replies, so both steps can be repeated without harm:
 
-- **Reserving:** the buyer's side makes up the reservation id. Sending it again returns the same reservation, instead of saying that the buyer's own seats are taken.
+- **Reserving:** the page makes up the reservation id. Sending it again returns the same reservation, instead of saying that the buyer's own seats are taken.
 - **Paying:** the `Idempotency-Key` header is the same on every retry. The key is unique in the `bookings` table, so a repeat gets the original answer instead of a second booking. If the first request is still running, the repeat is told so. The order is stored with the key, and the key is refused if it's reused for a different order.
 
 ## What happens when things go wrong

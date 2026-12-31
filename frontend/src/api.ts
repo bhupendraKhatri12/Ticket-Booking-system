@@ -18,6 +18,7 @@ export interface Tier {
 export interface BookingRequest {
   userId: string
   seats: string[]
+  reservationId?: string
   paymentOutcome: PaymentOutcome
 }
 
@@ -46,6 +47,19 @@ export class ApiError extends Error {
 export async function fetchTiers(): Promise<Tier[]> {
   const { tiers } = await request<{ tiers: Tier[] }>('/api/tickets')
   return tiers
+}
+
+/** Seconds left to pay, or null if the server can't hold seats at the moment. */
+export function reserveSeats(id: string, seats: string[]): Promise<{ secondsLeft: number | null }> {
+  return request(`/api/reservations/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ seats }),
+  })
+}
+
+export function cancelReservation(id: string, seats: string[]): Promise<void> {
+  return request(`/api/reservations/${id}?seats=${seats.join(',')}`, { method: 'DELETE' })
 }
 
 export function createBooking(booking: BookingRequest, idempotencyKey: string): Promise<Booking> {
