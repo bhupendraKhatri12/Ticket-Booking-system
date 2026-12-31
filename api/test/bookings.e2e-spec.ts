@@ -1,18 +1,7 @@
-import { INestApplication } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
 import { randomUUID } from 'node:crypto';
-import { Client } from 'pg';
-import { AppModule } from '../src/app.module.js';
 import { PaymentService } from '../src/bookings/payment.service.js';
-import { configureApp } from '../src/configure-app.js';
 import { DatabaseService } from '../src/database/database.service.js';
-
-// These tests need the real PostgreSQL ("npm run db:up"), because its row locks
-// are what is being tested. They use their own schema, so your data is safe.
-const DATABASE_URL =
-  process.env.DATABASE_URL ??
-  'postgres://tickets:tickets@localhost:5433/tickets';
-const SCHEMA = `test_${randomUUID().replaceAll('-', '')}`;
+import { startTestApp, type TestApp } from './start-test-app.js';
 
 const SEATS_PER_ROW = 20;
 
@@ -29,11 +18,11 @@ interface Reply {
 }
 
 describe('Bookings (e2e)', () => {
-  let admin: Client;
-  let app: INestApplication;
+  let test: TestApp;
   let db: DatabaseService;
   let payments: PaymentService;
   let url: string;
+  let available: TestApp['available'];
 
   const book = async (
     seats: string[],
@@ -57,38 +46,14 @@ describe('Bookings (e2e)', () => {
     };
   };
 
-  /** Labels of the seats in a row that can be booked right now. */
-  const available = async (row: string): Promise<string[]> => {
-    const response = await fetch(`${url}/api/tickets`);
-    const { tiers } = (await response.json()) as {
-      tiers: { seats: { label: string; row: string; available: boolean }[] }[];
-    };
-    return tiers
-      .flatMap(({ seats }) => seats)
-      .filter((seat) => seat.row === row && seat.available)
-      .map(({ label }) => label);
-  };
-
   const withStatus = (replies: Reply[], status: number) =>
     replies.filter((reply) => reply.status === status);
 
   beforeAll(async () => {
-    admin = new Client({ connectionString: DATABASE_URL });
-    await admin.connect();
-    await admin.query(`CREATE SCHEMA ${SCHEMA}`);
-
-    const testUrl = new URL(DATABASE_URL);
-    testUrl.searchParams.set('options', `-c search_path=${SCHEMA}`);
-    vi.stubEnv('DATABASE_URL', testUrl.toString());
-
-    const module = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
-    app = configureApp(module.createNestApplication());
-    await app.listen(0);
-    url = await app.getUrl();
-    db = app.get(DatabaseService);
-    payments = app.get(PaymentService);
+    test = await startTestApp();
+    ({ url, available } = test);
+    db = test.app.get(DatabaseService);
+    payments = test.app.get(PaymentService);
   });
 
   beforeEach(async () => {
@@ -100,10 +65,7 @@ describe('Bookings (e2e)', () => {
   });
 
   afterAll(async () => {
-    await app?.close();
-    await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
-    await admin.end();
-    vi.unstubAllEnvs();
+    await test?.stop();
   });
 
   it('lists every seat by row and number, from front to back', async () => {

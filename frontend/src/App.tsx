@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { PaymentOutcome } from './api'
-import { formatDateTime, formatPrice, formatSeatCount } from './format'
+import { formatDateTime, formatPrice, formatSeatCount, formatTaken } from './format'
 import { EVENT, USERS } from './mockData'
 import { ResultMessage } from './ResultMessage'
 import { SeatLegend } from './SeatIcon'
@@ -127,7 +127,7 @@ export default function App() {
           )}
           {lostSeats.length > 0 && (
             <p className="message error" role="alert">
-              No longer available, so not in your order: {lostSeats.join(', ')}
+              {formatTaken(lostSeats)}
             </p>
           )}
 

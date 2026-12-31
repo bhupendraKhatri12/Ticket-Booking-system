@@ -14,3 +14,9 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 export const formatPrice = (cents: number) => usd.format(cents / 100)
 export const formatDateTime = (iso: string) => dateTime.format(new Date(iso))
 export const formatSeatCount = (count: number) => `${count} ${count === 1 ? 'seat' : 'seats'}`
+
+/** The same words as the API's SEATS_TAKEN error. */
+export const formatTaken = (seats: string[]) =>
+  seats.length === 1
+    ? `Seat ${seats[0]} can’t be booked now. It has already been booked or purchased.`
+    : `Seats ${seats.join(', ')} can’t be booked now. They have already been booked or purchased.`

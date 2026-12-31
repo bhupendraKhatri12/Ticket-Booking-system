@@ -9,6 +9,11 @@ describe('createBookingSchema', () => {
     );
   });
 
+  it('rejects a reservation id that is not a UUID', () => {
+    const withId = { ...request(['B7']), reservationId: 'mine' };
+    expect(createBookingSchema.safeParse(withId).success).toBe(false);
+  });
+
   it.each([
     ['no seats', []],
     ['a seat without a row', ['7']],

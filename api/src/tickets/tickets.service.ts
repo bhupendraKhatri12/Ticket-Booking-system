@@ -1,13 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import { IS_AVAILABLE_SQL } from '../database/schema.js';
+import { SeatLocksService } from '../reservations/seat-locks.service.js';
 
 export interface Seat {
   /** Row and number together, for example B7. */
   label: string;
   row: string;
   number: number;
-  /** Whether the seat can be booked right now. */
+  /** Whether the seat can be booked right now: not sold, and not reserved. */
   available: boolean;
 }
 
@@ -20,7 +21,10 @@ export interface TierSeats {
 
 @Injectable()
 export class TicketsService {
-  constructor(private readonly db: DatabaseService) {}
+  constructor(
+    private readonly db: DatabaseService,
+    private readonly locks: SeatLocksService,
+  ) {}
 
   /**
    * Every seat, from the front of the hall to the back. A snapshot for display
@@ -46,6 +50,14 @@ export class TicketsService {
       GROUP BY tiers.code
       ORDER BY tiers.sort_order
     `);
+
+    const seats = rows.flatMap((tier) => tier.seats);
+    const locked = new Set(
+      await this.locks.lockedByOthers(seats.map(({ label }) => label)),
+    );
+    for (const seat of seats) {
+      seat.available &&= !locked.has(seat.label);
+    }
     return rows;
   }
 }

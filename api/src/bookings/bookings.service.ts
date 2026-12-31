@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   ConflictException,
   HttpException,
   HttpStatus,
@@ -10,6 +9,12 @@ import {
 import type { PoolClient } from 'pg';
 import { DatabaseService } from '../database/database.service.js';
 import { IS_AVAILABLE_SQL } from '../database/schema.js';
+import { SeatLocksService } from '../reservations/seat-locks.service.js';
+import {
+  missingFrom,
+  seatsTaken,
+  unknownSeats,
+} from '../tickets/seat-errors.js';
 import type { CreateBooking } from './create-booking.schema.js';
 import { PaymentService } from './payment.service.js';
 
@@ -34,16 +39,25 @@ export interface Booking {
  *   1. hold    - short transaction: lock the chosen seats and reserve them
  *   2. pay     - no transaction, so a slow payment never keeps rows locked
  *   3. confirm - short transaction: turn the hold into a sale, or release it
+ *
+ * Seats that someone else has reserved in Redis are refused in step 1. If Redis is
+ * down or a reservation has run out, the hold still lets only one buyer through.
  */
 @Injectable()
 export class BookingsService {
   constructor(
     private readonly db: DatabaseService,
     private readonly payments: PaymentService,
+    private readonly locks: SeatLocksService,
   ) {}
 
   async create(request: CreateBooking, idempotencyKey: string) {
-    const hold = await this.hold(request, idempotencyKey);
+    // Ask before the transaction starts, so that no transaction waits for Redis.
+    const reservedByOthers = await this.locks.lockedByOthers(
+      request.seats,
+      request.reservationId,
+    );
+    const hold = await this.hold(request, idempotencyKey, reservedByOthers);
     if (hold.isRepeat) {
       return this.replay(hold.bookingId);
     }
@@ -94,7 +108,11 @@ export class BookingsService {
   }
 
   /** Step 1. Either every requested seat is held, or none are. */
-  private hold(request: CreateBooking, idempotencyKey: string) {
+  private hold(
+    request: CreateBooking,
+    idempotencyKey: string,
+    reservedByOthers: string[],
+  ) {
     const fingerprint = JSON.stringify(request);
 
     return this.db.transaction(async (tx) => {
@@ -131,6 +149,12 @@ export class BookingsService {
           });
         }
         return { bookingId: existing.rows[0].id, totalCents, isRepeat: true };
+      }
+
+      // Only now, because a repeated request must get its original answer, even
+      // if someone else has reserved the seats since then.
+      if (reservedByOthers.length > 0) {
+        throw seatsTaken(reservedByOthers);
       }
 
       const bookingId = inserted.rows[0].id;
@@ -176,14 +200,7 @@ export class BookingsService {
     if (taken.length > 0) {
       // Throwing rolls back the whole transaction: no partial orders, and the
       // idempotency key is free to be used again.
-      throw new ConflictException({
-        code: 'SEATS_TAKEN',
-        message:
-          taken.length === 1
-            ? `Seat ${taken[0]} was just taken. Please choose another one.`
-            : `Seats ${taken.join(', ')} were just taken. Please choose others.`,
-        seats: taken,
-      });
+      throw seatsTaken(taken);
     }
   }
 
@@ -283,10 +300,7 @@ export class BookingsService {
     );
     const unknown = missingFrom(rows, seats);
     if (unknown.length > 0) {
-      throw new BadRequestException({
-        code: 'UNKNOWN_SEATS',
-        message: `These seats don't exist: ${unknown.join(', ')}.`,
-      });
+      throw unknownSeats(unknown);
     }
     return rows.reduce((total, { priceCents }) => total + priceCents, 0);
   }
@@ -305,18 +319,14 @@ const LOCK_HELD_SEATS_SQL = `
   )
 `;
 
-const missingFrom = (rows: { label: string }[], seats: string[]) => {
-  const found = new Set(rows.map(({ label }) => label));
-  return seats.filter((seat) => !found.has(seat));
-};
-
 class HoldLostError extends Error {}
 
 const paymentFailed = () =>
   new HttpException(
     {
       code: 'PAYMENT_FAILED',
-      message: 'The payment failed. Your seats were released.',
+      message:
+        "The payment failed and you haven't been charged. Please try again.",
     },
     HttpStatus.PAYMENT_REQUIRED,
   );
