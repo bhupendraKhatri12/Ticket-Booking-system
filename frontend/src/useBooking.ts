@@ -3,13 +3,14 @@ import { ApiError, createBooking, type Booking, type BookingRequest } from './ap
 
 export type BookingResult =
   | { kind: 'confirmed'; booking: Booking }
-  | { kind: 'failed'; message: string }
+  | { kind: 'failed'; message: string; takenSeats: string[] }
+  /** The booking may or may not have gone through. Sending it again tells us. */
+  | { kind: 'unclear'; message: string }
 
 const UNKNOWN_OUTCOME =
-  'We couldn’t tell whether your booking went through. Book again to check: you won’t be charged twice.'
+  'We couldn’t tell whether your booking went through. Check again: you won’t be charged twice.'
 
 export function useBooking() {
-  const [isBooking, setIsBooking] = useState(false)
   const [result, setResult] = useState<BookingResult>()
   const attempt = useRef<{ key: string; order: string }>(undefined)
 
@@ -21,7 +22,6 @@ export function useBooking() {
       attempt.current = { key: crypto.randomUUID(), order }
     }
 
-    setIsBooking(true)
     setResult(undefined)
     let outcome: BookingResult
     try {
@@ -33,14 +33,15 @@ export function useBooking() {
         error instanceof ApiError && error.status < 500 && error.code !== 'BOOKING_IN_PROGRESS'
       if (isFinal) {
         attempt.current = undefined
+        outcome = { kind: 'failed', message: error.message, takenSeats: error.takenSeats }
+      } else {
+        const isInProgress = error instanceof ApiError && error.status < 500
+        outcome = { kind: 'unclear', message: isInProgress ? error.message : UNKNOWN_OUTCOME }
       }
-      const isUnknown = !(error instanceof ApiError) || error.status >= 500
-      outcome = { kind: 'failed', message: isUnknown ? UNKNOWN_OUTCOME : error.message }
     }
     setResult(outcome)
-    setIsBooking(false)
     return outcome
   }
 
-  return { book, isBooking, result }
+  return { book, result }
 }

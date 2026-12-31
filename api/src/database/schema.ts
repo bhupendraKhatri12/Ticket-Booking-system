@@ -1,6 +1,6 @@
 /**
- * Every ticket, including general admission, is its own row with a single
- * booking_id. A ticket therefore can't belong to two bookings, whatever the
+ * Every ticket is one seat, and every seat is its own row with a single
+ * booking_id. A seat therefore can't belong to two bookings, whatever the
  * application code does.
  */
 export const SCHEMA_SQL = `
@@ -16,7 +16,7 @@ export const SCHEMA_SQL = `
     idempotency_key     text NOT NULL UNIQUE,
     request_fingerprint text NOT NULL,
     user_id             text NOT NULL,
-    items               jsonb NOT NULL,
+    seats               text[] NOT NULL CHECK (cardinality(seats) > 0),
     total_cents         int  NOT NULL,
     status              text NOT NULL DEFAULT 'PENDING'
       CHECK (status IN ('PENDING', 'CONFIRMED', 'PAYMENT_FAILED', 'EXPIRED')),
@@ -25,39 +25,45 @@ export const SCHEMA_SQL = `
   );
 
   CREATE TABLE IF NOT EXISTS tickets (
-    id         int  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    label      text NOT NULL UNIQUE,
-    tier       text NOT NULL REFERENCES tiers (code),
-    status     text NOT NULL DEFAULT 'AVAILABLE'
+    id          int  GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    seat_row    text NOT NULL CHECK (seat_row ~ '^[A-Z]$'),
+    seat_number int  NOT NULL CHECK (seat_number > 0),
+    label       text NOT NULL UNIQUE
+      GENERATED ALWAYS AS (seat_row || seat_number::text) STORED,
+    tier        text NOT NULL REFERENCES tiers (code),
+    status      text NOT NULL DEFAULT 'AVAILABLE'
       CHECK (status IN ('AVAILABLE', 'HELD', 'BOOKED')),
-    booking_id uuid REFERENCES bookings (id),
-    held_until timestamptz,
+    booking_id  uuid REFERENCES bookings (id),
+    held_until  timestamptz,
     CHECK ((status = 'AVAILABLE') = (booking_id IS NULL)),
     CHECK ((status = 'HELD') = (held_until IS NOT NULL))
   );
 
-  CREATE INDEX IF NOT EXISTS tickets_tier_status_idx ON tickets (tier, status, id);
   CREATE INDEX IF NOT EXISTS tickets_booking_idx ON tickets (booking_id);
 `;
 
-/** Prices come from the requirements. The stock per tier is a demo value. */
+/**
+ * Prices come from the requirements. The hall is a demo layout: rows A to L from
+ * front to back, each with seats 1 to 20.
+ */
 export const SEED_SQL = `
   INSERT INTO tiers (code, name, price_cents, sort_order) VALUES
-    ('VIP', 'VIP', 10000, 1),
-    ('FRONT_ROW', 'Front Row', 5000, 2),
+    ('FRONT_ROW', 'Front Row', 5000, 1),
+    ('VIP', 'VIP', 10000, 2),
     ('GA', 'General Admission', 1000, 3)
   ON CONFLICT (code) DO NOTHING;
 
-  INSERT INTO tickets (label, tier)
-  SELECT stock.prefix || '-' || lpad(n::text, 3, '0'), stock.tier
-  FROM (VALUES ('VIP', 'VIP', 20), ('FR', 'FRONT_ROW', 50), ('GA', 'GA', 200))
-         AS stock (prefix, tier, quantity),
-       generate_series(1, stock.quantity) AS n
+  INSERT INTO tickets (seat_row, seat_number, tier)
+  SELECT seat_row,
+         seat_number,
+         CASE seat_row WHEN 'A' THEN 'FRONT_ROW' WHEN 'B' THEN 'VIP' ELSE 'GA' END
+  FROM unnest(string_to_array('A,B,C,D,E,F,G,H,I,J,K,L', ',')) AS seat_row,
+       generate_series(1, 20) AS seat_number
   WHERE NOT EXISTS (SELECT 1 FROM tickets)
-  ORDER BY stock.tier, n;
+  ORDER BY seat_row, seat_number;
 `;
 
-/** A ticket can be taken if it's free, or if someone's hold on it ran out. */
+/** A seat can be taken if it's free, or if someone's hold on it ran out. */
 export const IS_AVAILABLE_SQL = `
   (status = 'AVAILABLE' OR (status = 'HELD' AND held_until < now()))
 `;

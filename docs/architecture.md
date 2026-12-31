@@ -28,7 +28,9 @@ erDiagram
     }
     TICKETS {
         int id PK
-        text label UK "for example VIP-001"
+        text seat_row "A to L, front to back"
+        int seat_number "the column, 1 to 20"
+        text label UK "row and number, for example B7"
         text tier FK
         text status "AVAILABLE, HELD, BOOKED"
         uuid booking_id FK "empty when available"
@@ -39,7 +41,7 @@ erDiagram
         text idempotency_key UK
         text request_fingerprint
         text user_id "mocked user"
-        jsonb items "tiers and quantities"
+        text[] seats "the seats that were ordered"
         int total_cents
         text status "PENDING, CONFIRMED, PAYMENT_FAILED, EXPIRED"
         timestamptz expires_at
@@ -47,7 +49,8 @@ erDiagram
     }
 ```
 
-- Every ticket is its own row, including general admission. A ticket has a single `booking_id`, so it can't belong to two bookings.
+- Every ticket is one seat with its own row in the table, including General Admission. It has a single `booking_id`, so a seat can't belong to two bookings.
+- The demo hall has 12 rows of 20 seats: row A is Front Row, row B is VIP, and rows C to L are General Admission. The layout is set in [schema.ts](../api/src/database/schema.ts), and the page draws whatever rows and columns the API returns.
 - Check constraints stop impossible states, such as a ticket that is available but has a booking.
 - Prices are stored in whole US cents to avoid rounding errors.
 - Times are stored in UTC and shown in the user's local time zone.
@@ -56,8 +59,8 @@ erDiagram
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/tickets` | Tiers, prices and the tickets available in each |
-| `POST /api/bookings` | Books one or more tickets per tier; requires an `Idempotency-Key` header |
+| `GET /api/tickets` | Tiers, prices and every seat with its row, number and availability |
+| `POST /api/bookings` | Books the chosen seats; requires an `Idempotency-Key` header |
 | `GET /api/bookings/:id` | One booking and its tickets |
 | `GET /api/health` | Whether this backend copy can reach the database |
 
@@ -67,18 +70,19 @@ Example request:
 curl -X POST http://localhost:3000/api/bookings \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: my-first-booking' \
-  -d '{"userId": "user-1", "items": [{"tier": "VIP", "quantity": 2}], "paymentOutcome": "success"}'
+  -d '{"userId": "user-1", "seats": ["B7", "B8"], "paymentOutcome": "success"}'
 ```
 
-`paymentOutcome` can be `success` (the default) or `failure`, because payment is simulated. Each tier can have 1 to 10 tickets per booking.
+`paymentOutcome` can be `success` (the default) or `failure`, because payment is simulated. A booking can have 1 to 10 seats, from any mix of tiers.
 
 When a booking doesn't go through, the response has a `code`:
 
 | Status | Code | Meaning |
 | --- | --- | --- |
 | 400 | none | The request or the `Idempotency-Key` header is missing or invalid |
-| 402 | `PAYMENT_FAILED` | The simulated payment failed and the tickets were released |
-| 409 | `NOT_ENOUGH_TICKETS` | Not enough tickets are free; nothing was charged |
+| 400 | `UNKNOWN_SEATS` | A chosen seat doesn't exist in this hall |
+| 402 | `PAYMENT_FAILED` | The simulated payment failed and the seats were released |
+| 409 | `SEATS_TAKEN` | Someone else has at least one of the seats, listed in `seats`; nothing was booked or charged |
 | 409 | `HOLD_EXPIRED` | The hold ran out and the booking didn't complete |
 | 409 | `BOOKING_IN_PROGRESS` | The first copy of this request is still running |
 | 422 | `IDEMPOTENCY_KEY_REUSED` | The key was already used for a different order |
@@ -96,18 +100,18 @@ sequenceDiagram
     rect rgba(127, 127, 127, 0.15)
         Note over A,D: Transaction 1: hold
         A->>D: Create PENDING booking
-        A->>D: Lock and hold tickets
+        A->>D: Lock and hold the chosen seats
     end
-    alt Not enough tickets
+    alt A seat is taken
         A->>D: Roll back
         A-->>U: 409 Conflict
-    else Tickets held
+    else Seats held
         A->>P: Charge
         alt Payment succeeds
-            A->>D: Transaction 2: mark tickets BOOKED
+            A->>D: Transaction 2: mark seats BOOKED
             A-->>U: 201 Created
         else Payment fails
-            A->>D: Transaction 2: release tickets
+            A->>D: Transaction 2: release seats
             A-->>U: 402 Payment Required
         end
     end
@@ -119,32 +123,34 @@ Payment happens between two short transactions, so a slow payment never keeps ro
 
 The code is in [bookings.service.ts](../api/src/bookings/bookings.service.ts). The queries below are shortened versions of it.
 
-### 1. Lock the tickets while holding them
+### 1. Lock the seats while holding them
 
 ```sql
 WITH picked AS (
   SELECT id
   FROM tickets
-  WHERE tier = $1
+  WHERE label = ANY($1)
     AND (status = 'AVAILABLE' OR (status = 'HELD' AND held_until < now()))
   ORDER BY id
-  LIMIT $2
-  FOR UPDATE SKIP LOCKED
+  FOR UPDATE
 )
 UPDATE tickets t
 SET status = 'HELD',
-    booking_id = $3,
-    held_until = $4
+    booking_id = $2,
+    held_until = $3
 FROM picked
 WHERE t.id = picked.id
-RETURNING t.id;
+RETURNING t.label;
 ```
 
-- `FOR UPDATE` locks the chosen rows, so no other transaction can take them. `$4` is 2 minutes from now.
-- `SKIP LOCKED` makes a second buyer move on to other tickets instead of waiting. Because nobody waits here, buyers can't deadlock on tickets.
-- If fewer rows come back than requested, the whole transaction is rolled back. A customer never gets part of an order.
+- `FOR UPDATE` locks the chosen seats, so no other transaction can take them. `$3` is 2 minutes from now.
+- A second buyer who wants the same seat waits for the first, usually a few milliseconds. PostgreSQL then checks the seat again, sees that it's held and leaves it out.
+- `ORDER BY id` makes every booking lock seats in the same order. Without it, two buyers with overlapping seats could each wait for the other forever (a deadlock).
+- If fewer seats come back than requested, the whole transaction is rolled back. A customer never gets part of an order.
 
-### 2. Confirm only tickets that are still held
+`SKIP LOCKED` would avoid the wait, but it treats a locked seat as taken even if that booking then falls through. Two buyers with overlapping seats could both be turned away, leaving the seat unsold.
+
+### 2. Confirm only seats that are still held
 
 ```sql
 UPDATE tickets
@@ -152,7 +158,7 @@ SET status = 'BOOKED', held_until = NULL
 WHERE booking_id = $1 AND status = 'HELD';
 ```
 
-The number of updated rows must match the number of tickets ordered. If it doesn't, the hold expired and someone else took a ticket, so the transaction is rolled back, the booking fails and the payment is refunded.
+These rows are locked in the same order as in step 1. The number of updated rows must match the number of seats ordered. If it doesn't, the hold expired and someone else took a seat, so the transaction is rolled back, the booking fails and the payment is refunded.
 
 ### 3. Make retries safe
 
@@ -164,23 +170,27 @@ The server also stores the order that came with each key, and refuses the key if
 
 | Situation | Result |
 | --- | --- |
-| Two people want the last ticket | One gets it, the other gets `409 Conflict` |
+| Two people want the same seat | One gets it. The other gets `409 Conflict`, and the page shows which seat was taken |
 | A user double-clicks, or the network retries | One booking |
-| Payment fails | Tickets go back on sale immediately |
-| The backend crashes during payment | The hold expires after 2 minutes and the tickets can be booked again |
+| Payment fails | Seats go back on sale immediately |
+| The backend crashes during payment | The hold expires after 2 minutes and the seats can be booked again |
 | The backend crashes after payment but before confirming | Same as above, but the payment needs a refund. A real system would find these by comparing bookings with the provider's records; that isn't built |
+| The backend freezes in the middle of a transaction | PostgreSQL ends that transaction after 2 seconds and frees its seats, so other buyers aren't stuck behind it |
 | Payment succeeds after the hold was lost | The booking fails and the payment is refunded |
 
 ### How it is tested
 
 The [end-to-end tests](../api/test/bookings.e2e-spec.ts) run against a real PostgreSQL database, because its locks are what matters:
 
-- 100 people book 20 VIP tickets at once: exactly 20 are sold, each one once, and nobody else is charged.
-- 40 people book mixed orders at once: every confirmed order is complete.
+- 100 people book the same seat at once: exactly one gets it, and nobody else is charged.
+- 90 people book overlapping groups of three seats at once: no seat is sold twice, every confirmed order is complete, and nothing deadlocks.
 - 10 copies of the same request arrive together: one booking is made.
-- A hold runs out during payment and someone else takes the ticket: the first buyer is refunded.
+- A hold runs out during payment and someone else takes the seat: the first buyer is refunded.
+- A transaction gets stuck while it has a seat locked: the seat can be booked again within seconds.
 
-The lock and the ownership check in step 2 protect against different problems. Removing the lock makes the race tests fail, because buyers are charged and then refunded. Removing the ownership check makes the expired hold test fail.
+Each protection covers a different problem. Without the lock, buyers with overlapping seats are charged and then refunded, and the overlapping orders test fails. Without the ownership check in step 2, the expired hold test fails. Without the 2-second limit, the stuck transaction test fails.
+
+The tests don't fully cover the lock order. Locking seats in a random order makes the overlapping orders test fail, but just removing `ORDER BY id` doesn't, because PostgreSQL usually happens to read the seats in the same order anyway. It doesn't promise to, so the `ORDER BY` has to stay.
 
 ## Availability: 99.99%
 
@@ -221,7 +231,7 @@ These are estimates for the peak of 50,000 people at once:
 - **Views** would come from a cache that refreshes about once a second, so the database sees only a few of these requests.
 - **Backend copies** are added automatically as load increases, because they keep no state.
 - **Connection pooling** (PgBouncer) lets many backend copies share a limited number of database connections.
-- **A waiting room** lets people in at a steady rate when a popular sale opens.
+- **A waiting room** lets people in at a steady rate when a popular sale opens. This matters more with a seat map, because everyone wants the same few seats.
 - **More events** can be spread across several databases, because a booking only ever touches one event.
 
 ## Performance: p95 under 500 ms
@@ -239,6 +249,6 @@ This is a target budget for a user far from the main region:
 
 - This leaves 110 ms spare for busy periods.
 - On a developer laptop, with no network distance, 50 buyers booking at once see a p95 of about 75 ms, including 50 ms of simulated payment. This checks the code path only; it doesn't prove the target under real load.
-- An index on ticket tier and status keeps the search for free tickets fast.
+- The unique index on the seat label finds the chosen seats directly.
 - Connections are kept open at the edge, so users don't pay for a new long-distance connection on each request.
-- A real payment provider can take longer than this whole budget. In that case the API would return as soon as the tickets are held, and the page would wait for the payment result separately.
+- A real payment provider can take longer than this whole budget. In that case the API would return as soon as the seats are held, and the page would wait for the payment result separately.

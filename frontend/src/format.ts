@@ -13,4 +13,4 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 
 export const formatPrice = (cents: number) => usd.format(cents / 100)
 export const formatDateTime = (iso: string) => dateTime.format(new Date(iso))
-export const formatTicketCount = (count: number) => `${count} ${count === 1 ? 'ticket' : 'tickets'}`
+export const formatSeatCount = (count: number) => `${count} ${count === 1 ? 'seat' : 'seats'}`

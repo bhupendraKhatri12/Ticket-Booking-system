@@ -1,31 +1,22 @@
 import { createBookingSchema } from './create-booking.schema.js';
 
-const request = (items: unknown) => ({ userId: 'user-1', items });
+const request = (seats: unknown) => ({ userId: 'user-1', seats });
 
 describe('createBookingSchema', () => {
-  it('sorts tiers, so the same order always looks the same', () => {
-    const vip = { tier: 'VIP', quantity: 1 };
-    const ga = { tier: 'GA', quantity: 2 };
-
-    expect(createBookingSchema.parse(request([vip, ga]))).toEqual(
-      createBookingSchema.parse(request([ga, vip])),
+  it('sorts seats, so the same order always looks the same', () => {
+    expect(createBookingSchema.parse(request(['B7', 'A12']))).toEqual(
+      createBookingSchema.parse(request(['A12', 'B7'])),
     );
   });
 
   it.each([
-    ['no tickets', []],
-    ['a quantity of zero', [{ tier: 'VIP', quantity: 0 }]],
-    ['a fractional quantity', [{ tier: 'VIP', quantity: 1.5 }]],
-    ['too many tickets', [{ tier: 'VIP', quantity: 11 }]],
-    ['an unknown tier', [{ tier: 'BALCONY', quantity: 1 }]],
-    [
-      'the same tier twice',
-      [
-        { tier: 'VIP', quantity: 1 },
-        { tier: 'VIP', quantity: 1 },
-      ],
-    ],
-  ])('rejects %s', (_name, items) => {
-    expect(createBookingSchema.safeParse(request(items)).success).toBe(false);
+    ['no seats', []],
+    ['a seat without a row', ['7']],
+    ['a seat without a number', ['B']],
+    ['seat number zero', ['B0']],
+    ['the same seat twice', ['B7', 'B7']],
+    ['too many seats', Array.from({ length: 11 }, (_, i) => `C${i + 1}`)],
+  ])('rejects %s', (_name, seats) => {
+    expect(createBookingSchema.safeParse(request(seats)).success).toBe(false);
   });
 });

@@ -42,3 +42,12 @@ Users can be mocked, we don’t need to see user management logic. This exercise
 Demonstrate how you prevent double-booking under race conditions. Discuss in the Readme and add comments in the code.
 
 ### Testing
+
+## Added Requirement - Seat Map
+
+This part is not in the original brief. It was added while building the project.
+
+- **Rows and columns:** the UI shows the hall as a seat map, like a movie ticketing website. Rows have letters and columns have numbers, so every seat has a name such as B7.
+- **Layout:** the stage is at the top, and each tier has a heading with its price above its rows.
+- **Seat states:** available, selected and taken seats look different, and taken seats can't be selected.
+- **Booking:** users click the exact seats they want, and the order lists them by row and column.
