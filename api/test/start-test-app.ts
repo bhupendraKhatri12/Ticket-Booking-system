@@ -12,9 +12,11 @@ import { TicketSeedService } from '../src/database/seeds/relational/ticket/ticke
 import { TicketEntity } from '../src/tickets/infrastructure/persistence/relational/entities/ticket.entity.js';
 import { TierEntity } from '../src/tickets/infrastructure/persistence/relational/entities/tier.entity.js';
 
-const DATABASE_URL =
+export const DATABASE_URL =
   process.env.DATABASE_URL ??
   'postgres://tickets:tickets@localhost:5433/tickets';
+
+export const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6380';
 
 const migrations = Object.values(
   import.meta.glob<Record<string, new () => object>>(
@@ -55,9 +57,10 @@ export interface TestApp {
  * their locks are what is being tested. It gets its own database schema and
  * Redis key prefix, so your data is safe.
  */
-export async function startTestApp(
-  redisAddress = process.env.REDIS_URL ?? 'redis://localhost:6380',
-): Promise<TestApp> {
+export async function startTestApp({
+  redisAddress = REDIS_URL,
+  databaseAddress = DATABASE_URL,
+} = {}): Promise<TestApp> {
   const name = `test_${randomUUID().replaceAll('-', '')}`;
 
   const admin = new Client({ connectionString: DATABASE_URL });
@@ -69,7 +72,9 @@ export async function startTestApp(
   const redisUrl = new URL(redisAddress);
   redisUrl.searchParams.set('keyPrefix', `${name}:`);
   await setUpDatabase(databaseUrl.toString());
-  vi.stubEnv('DATABASE_URL', databaseUrl.toString());
+  const appDatabaseUrl = new URL(databaseAddress);
+  appDatabaseUrl.search = databaseUrl.search;
+  vi.stubEnv('DATABASE_URL', appDatabaseUrl.toString());
   vi.stubEnv('REDIS_URL', redisUrl.toString());
 
   const module = await Test.createTestingModule({

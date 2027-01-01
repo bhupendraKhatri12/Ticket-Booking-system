@@ -8,6 +8,7 @@ How this system would serve **1,000,000 daily users and 50,000 at once**, what i
 - [What was measured](#what-was-measured)
 - [Target architecture](#target-architecture)
 - [How it avoids collapse](#how-it-avoids-collapse)
+- [When PostgreSQL fails](#when-postgresql-fails)
 - [The parts](#the-parts)
 - [Availability: 99.99%](#availability-9999)
 - [Backups](#backups)
@@ -23,13 +24,17 @@ The brief gives the user numbers. The rest are assumptions, so change them if re
 | --- | --- | --- |
 | Daily users | 1,000,000 | Brief |
 | At once, at peak | 50,000 | Brief |
-| Seat map views at peak | 10,000 per second | Every page refreshes every 5 seconds |
+| Seat map views at peak | About 1,700 per second | Every open page reloads the map every 30 seconds |
+| The same without live updates | 10,000 per second | Every page asks every 5 seconds |
+| Live connections at peak | 50,000 | One per open page |
 | Booking attempts at peak | 830 per second | Assumed: each person tries once a minute |
 | Seat map views, daily average | About 1,200 per second | Assumed: 100 views per user per day |
 
-Views outnumber bookings 12 to 1, and almost all of them ask the same question. That is the key to the design: answer views from a copy, and keep the database for bookings.
+Without live updates, views outnumber bookings 12 to 1, and almost all of them ask the same question. That is the key to the design: answer views from a copy, and keep the database for bookings.
 
 ## What was measured
+
+These figures are from before live updates, when every page asked every 5 seconds. They now show the worst case: all pages have lost their live connection.
 
 [load.mjs](../api/test/load.mjs) sends requests at a fixed rate, whether or not the backend keeps up. The figures are from a 10-core laptop that also ran the load generator, PostgreSQL and Redis, for 20 seconds at each rate. The 240 seats sell out early in each run, so most booking attempts are refusals.
 
@@ -45,6 +50,8 @@ With 4 backend processes (15 database connections each):
 - No seat was sold twice at any rate, and the health check answered after every run.
 - One process at peak served 28% of views, with a booking p95 of 520 ms and about half of the bookings refused.
 - Before load shedding and the faster seat list, one process at peak answered under 100 views per second and nearly every request timed out.
+
+**Live updates,** measured separately: one process kept 2,000 pages connected and told all of them about a change within about 50 ms, with 61 bytes each instead of 13 KB for the whole map. The process used about 280 MB. 50,000 connections were not tested.
 
 **So the peak is not proven.** A laptop cannot open 50,000 connections or separate the generator from the servers. Before a real sale, repeat this against production-sized infrastructure, with load sent from other machines.
 
@@ -81,17 +88,37 @@ A system collapses when work arrives faster than it finishes and waits in a queu
 | Reads counted apart from writes | A crowd of viewers cannot use up the room for buyers | Built |
 | Bounded database pool | At most 20 connections per process, waiting at most 5 seconds | Built |
 | Time limits | A stuck transaction ends after 2 seconds; a silent Redis counts as down after 1 second | Built |
+| Live seat map | Pages get only the changes, and each process reads the map at most once per second for all of them | Built |
+| Limit on live connections | Past 10,000 per process, a page falls back to asking every 5 seconds | Built |
+| Circuit breaker | While PostgreSQL keeps failing, requests are answered at once | Built |
 | Redis optional | If Redis fails, sales continue and PostgreSQL still sells each seat once | Built |
 | Safe retries | A refused or lost request can be sent again without buying twice | Built |
 | Calmer clients | Pages add random delay to refreshes and slow down after a 503 | Not built |
 
-The limits are set with `APP_MAX_CONCURRENT_READS` and `APP_MAX_CONCURRENT_WRITES`. Tune them from load tests: too high brings the queue back, too low refuses people who could have been served.
+The limits are set with `APP_MAX_CONCURRENT_READS`, `APP_MAX_CONCURRENT_WRITES` and `APP_MAX_LIVE_CONNECTIONS`. Tune them from load tests: too high brings the queue back, too low refuses people who could have been served.
+
+## When PostgreSQL fails
+
+| State | What happens |
+| --- | --- |
+| Normal | Every call goes through. One that gets no answer for 4 seconds ends, and its connection is thrown away |
+| Open | After more than half of at least 5 calls in 10 seconds failed, calls are refused at once. The seat map shows what was last known |
+| Trying | 5 seconds later, one call goes through. If it works, everything resumes. If not, it waits another 5 seconds |
+
+- **The time limit matters most.** Before it, requests to a frozen database were still waiting after 30 seconds, and a breaker can only count calls that end.
+- **Confirming and releasing a booking always go through,** because the buyer may have paid by then.
+- **Wrong requests don't count.** Only connection problems open the breaker.
+- **Each process decides for itself,** so no extra service is needed to share the state.
+- **Redis has no separate breaker.** It counts as down after 1 second without an answer and is then skipped, which has the same effect.
+- **Payment has none yet.** It first needs a time limit, and a way to find out later whether a payment that timed out was taken.
+
+The code is in [database-breaker.ts](../api/src/database/database-breaker.ts), and [database-outage](../api/test/database-outage.e2e-spec.ts) tests it against a database that is down and one that doesn't answer.
 
 ## The parts
 
 ### Seat map views
 
-The CDN caches `GET /api/v1/tickets` for one second (`s-maxage=1`), so the backend's view load no longer grows with the number of viewers. A map that is a second old is harmless, because booking always checks the real data. Later, the backend could push changes to pages instead of being polled.
+The CDN caches `GET /api/v1/tickets` for one second (`s-maxage=1`), so the backend's view load no longer grows with the number of viewers. A map that is a second old is harmless, because booking always checks the real data. Changes reach open pages through a [live connection](architecture.md#live-seat-map). Use HTTP/2 in front of it: over HTTP/1.1, a browser allows only 6 connections to one site, so a seventh tab would hang.
 
 ### Backend copies
 
@@ -124,7 +151,7 @@ This allows about 52 minutes of downtime a year, so recovery must be automatic.
 | --- | --- |
 | A backend copy | Health checks remove it; the others continue |
 | A whole zone | Copies in other zones serve; the standby database takes over |
-| The primary database | The synchronous standby takes over, so no confirmed booking is lost. Bookings pause briefly |
+| The primary database | The circuit breaker answers at once. The synchronous standby takes over, so no confirmed booking is lost. Bookings pause briefly |
 | Redis | Sales continue without reservations |
 | The payment provider | Stop new payments and say so; keep showing seats |
 | A whole region | Move traffic and promote the replica. It can be slightly behind, so check recent bookings against payment records before sales reopen |

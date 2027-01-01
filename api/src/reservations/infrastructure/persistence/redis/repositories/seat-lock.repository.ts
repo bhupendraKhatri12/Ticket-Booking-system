@@ -7,6 +7,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { Redis, ReplyError } from 'ioredis';
 import type { AllConfigType } from '../../../../../config/config.type.js';
+import { FAIL_FAST } from '../../../../config/fail-fast.js';
 import {
   RESERVATION_SECONDS,
   type LockResult,
@@ -61,8 +62,7 @@ const keyOf = (seat: string) => `seat-lock:${seat}`;
  * Talks to Redis, which remembers who is buying which seat right now.
  *
  * Redis is a helper, not the source of truth: PostgreSQL decides who owns a
- * seat. The API therefore starts and keeps working without Redis, and the
- * settings below make sure that an outage doesn't slow requests down.
+ * seat. The API therefore starts and keeps working without Redis.
  */
 @Injectable()
 export class SeatLockRedisRepository
@@ -73,18 +73,7 @@ export class SeatLockRedisRepository
 
   constructor(configService: ConfigService<AllConfigType>) {
     const url = configService.getOrThrow('redis.url', { infer: true });
-    this.redis = new Redis(url, {
-      lazyConnect: true,
-      connectTimeout: 1_000,
-      // While disconnected, fail at once instead of saving commands for later.
-      enableOfflineQueue: false,
-      // If Redis is connected but silent for a second, treat it as down. Don't make
-      // this much shorter: these timers also run out when this process is busy, and
-      // it would then ignore reservations although Redis is fine.
-      commandTimeout: 1_000,
-      socketTimeout: 1_000,
-      retryStrategy: () => 1_000,
-    });
+    this.redis = new Redis(url, FAIL_FAST);
   }
 
   async onModuleInit() {

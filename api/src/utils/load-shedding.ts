@@ -4,6 +4,8 @@ import type { NextFunction, Request, Response } from 'express';
 export interface LoadLimits {
   maxReads: number;
   maxWrites: number;
+  /** Pages that keep a connection open to hear about changes. */
+  maxLive: number;
 }
 
 /**
@@ -11,10 +13,13 @@ export interface LoadLimits {
  * makes every request time out, including the ones that could have been served.
  *
  * Reads and writes are counted apart, so a crowd refreshing the seat map can't
- * crowd out the buyers who are paying. The limits are per API process.
+ * crowd out the buyers who are paying. Live pages are counted apart too: they
+ * stay connected for as long as they are open, but cost almost nothing. The
+ * limits are per API process.
  */
-export function loadShedding({ maxReads, maxWrites }: LoadLimits) {
-  const active = { reads: 0, writes: 0 };
+export function loadShedding({ maxReads, maxWrites, maxLive }: LoadLimits) {
+  const max = { reads: maxReads, writes: maxWrites, live: maxLive };
+  const active = { reads: 0, writes: 0, live: 0 };
 
   return (request: Request, response: Response, next: NextFunction) => {
     // A busy copy is still a healthy one: don't let the load balancer drop it.
@@ -22,8 +27,8 @@ export function loadShedding({ maxReads, maxWrites }: LoadLimits) {
       return next();
     }
 
-    const kind = request.method === 'GET' ? 'reads' : 'writes';
-    if (active[kind] >= (kind === 'reads' ? maxReads : maxWrites)) {
+    const kind = kindOf(request);
+    if (active[kind] >= max[kind]) {
       response
         .status(HttpStatus.SERVICE_UNAVAILABLE)
         .setHeader('Retry-After', '1')
@@ -40,4 +45,11 @@ export function loadShedding({ maxReads, maxWrites }: LoadLimits) {
     });
     next();
   };
+}
+
+function kindOf({ method, path }: Request) {
+  if (method !== 'GET') {
+    return 'writes';
+  }
+  return path.endsWith('/tickets/live') ? 'live' : 'reads';
 }

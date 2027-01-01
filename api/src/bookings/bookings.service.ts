@@ -7,6 +7,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { SeatLockRepository } from '../reservations/infrastructure/persistence/seat-lock.repository.js';
+import { SeatEvents } from '../tickets/infrastructure/events/seat-events.js';
 import { TicketRepository } from '../tickets/infrastructure/persistence/ticket.repository.js';
 import {
   missingFrom,
@@ -39,6 +40,7 @@ export class BookingsService {
     private readonly ticketRepository: TicketRepository,
     private readonly seatLockRepository: SeatLockRepository,
     private readonly paymentGateway: PaymentGateway,
+    private readonly seatEvents: SeatEvents,
   ) {}
 
   async create(
@@ -84,6 +86,7 @@ export class BookingsService {
       return this.replay(hold.bookingId);
     }
 
+    this.seatEvents.publish();
     const { bookingId } = hold;
     let paid: boolean;
     try {
@@ -93,17 +96,17 @@ export class BookingsService {
         outcome: paymentOutcome,
       });
     } catch (error) {
-      await this.bookingRepository.release(bookingId, 'PAYMENT_FAILED');
+      await this.release(bookingId, 'PAYMENT_FAILED');
       throw error;
     }
 
     if (!paid) {
-      await this.bookingRepository.release(bookingId, 'PAYMENT_FAILED');
+      await this.release(bookingId, 'PAYMENT_FAILED');
       throw paymentFailed();
     }
     if (!(await this.bookingRepository.confirm(bookingId))) {
       await this.paymentGateway.refund(bookingId, totalCents);
-      await this.bookingRepository.release(bookingId, 'EXPIRED');
+      await this.release(bookingId, 'EXPIRED');
       throw holdExpired();
     }
     return this.findById(bookingId);
@@ -122,7 +125,7 @@ export class BookingsService {
     // If the server stopped during payment, the booking would stay PENDING.
     // Once its hold has run out, close it so the customer gets an answer.
     if (await this.bookingRepository.hasExpiredHold(bookingId)) {
-      await this.bookingRepository.release(bookingId, 'EXPIRED');
+      await this.release(bookingId, 'EXPIRED');
     }
 
     const booking = await this.findById(bookingId);
@@ -139,6 +142,13 @@ export class BookingsService {
           message: 'This booking is still being processed. Try again shortly.',
         });
     }
+  }
+
+  private async release(
+    ...args: Parameters<BookingRepository['release']>
+  ): Promise<void> {
+    await this.bookingRepository.release(...args);
+    this.seatEvents.publish();
   }
 
   /** Prices always come from the database, never from the client. */

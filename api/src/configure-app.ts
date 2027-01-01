@@ -38,6 +38,9 @@ export function configureApp(app: INestApplication): INestApplication {
       maxWrites: configService.getOrThrow('app.maxConcurrentWrites', {
         infer: true,
       }),
+      maxLive: configService.getOrThrow('app.maxLiveConnections', {
+        infer: true,
+      }),
     }),
   );
 

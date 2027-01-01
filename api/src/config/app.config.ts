@@ -37,6 +37,11 @@ class EnvironmentVariablesValidator {
   @Min(1)
   @IsOptional()
   APP_MAX_CONCURRENT_WRITES?: number;
+
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  APP_MAX_LIVE_CONNECTIONS?: number;
 }
 
 export default registerAs<AppConfig>('app', () => {
@@ -56,5 +61,8 @@ export default registerAs<AppConfig>('app', () => {
     maxConcurrentWrites: process.env.APP_MAX_CONCURRENT_WRITES
       ? parseInt(process.env.APP_MAX_CONCURRENT_WRITES, 10)
       : 200,
+    maxLiveConnections: process.env.APP_MAX_LIVE_CONNECTIONS
+      ? parseInt(process.env.APP_MAX_LIVE_CONNECTIONS, 10)
+      : 10_000,
   };
 });
