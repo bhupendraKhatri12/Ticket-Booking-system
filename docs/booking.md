@@ -12,6 +12,7 @@ This page explains how a seat goes from free to sold, and why it can never be so
 - [Step 2: pay](#step-2-pay)
 - [Safe retries](#safe-retries)
 - [What happens when things go wrong](#what-happens-when-things-go-wrong)
+- [When Redis fails](#when-redis-fails)
 - [The rules, and what proves them](#the-rules-and-what-proves-them)
 - [Known limits](#known-limits)
 
@@ -221,12 +222,25 @@ Networks lose replies, so both steps can be repeated without harm:
 | The buyer pays late, and someone else has the seats | The booking is refused and nothing is charged |
 | A double click, or a retry after a lost reply | One reservation and one booking |
 | Redis is down | Sales continue without reservations, and `secondsLeft` is `null`. PostgreSQL still sells each seat once |
-| Redis is connected but doesn't answer | Requests wait for up to 1 second, then it counts as down |
-| Redis restarts and loses its locks | Same as above, until buyers reserve again |
+| Redis stops or loses its locks after a buyer has reserved | The buyer can still pay, but someone else may be faster. Whoever comes second is refused and not charged |
+| Redis is connected but doesn't answer | The first requests wait for up to 1 second. After that, it counts as down |
+| The buyer cancels while the backend can't reach Redis | The buyer can go on, but the seats may stay reserved until the 10 minutes end |
 | The backend crashes during payment | The hold runs out after 2 minutes, and the reservation at the end of its 10 minutes |
 | The backend crashes after payment but before confirming | Same as above, but the payment needs a refund. A real system would find these by comparing bookings with the provider's records; that isn't built |
 | The backend freezes in the middle of a transaction | PostgreSQL ends that transaction after 2 seconds and frees its rows |
 | The payment succeeds after the hold was lost | The booking fails and the payment is refunded |
+
+## When Redis fails
+
+Redis only helps, so losing it must not stop sales or slow them down:
+
+- **Redis is down:** the backend doesn't wait for it. It treats every seat as not reserved and lets PostgreSQL decide.
+- **Redis is frozen:** it is connected but never answers, which is harder to notice. The backend waits for 1 second, drops the connection and then treats Redis as down. In a check with Redis frozen for 12 seconds, 1 of 195 requests had to wait.
+- **Redis is back:** the backend reconnects by itself, and new reservations are kept for 10 minutes again.
+
+What is lost in the meantime is the promise that nobody else can take the seats while a buyer is paying. What is never lost is that each seat is sold once. If Redis is down when a buyer reserves, the page says that it can't hold the seats and that they should pay soon. If Redis fails later, the buyer finds out only if someone else was faster, and isn't charged.
+
+The limit of 1 second is a balance. A shorter one would also run out when the backend itself is busy, and it would then ignore reservations although Redis is fine.
 
 ## The rules, and what proves them
 
@@ -238,9 +252,9 @@ The end-to-end tests use a real PostgreSQL and a real Redis, because their locks
 | 2. Nobody else can reserve or buy a reserved seat | [reservations](../api/test/reservations.e2e-spec.ts): 100 people try to reserve one seat and one succeeds; 50 others try to buy a reserved seat while its owner pays, and only the owner gets it |
 | 3. Paying marks the seat as sold | [bookings](../api/test/bookings.e2e-spec.ts) and reservations: a sold seat can't be booked or reserved again |
 | 4. If the buyer leaves, the seat is free again | reservations: after an abandoned reservation runs out, the seat is available and the next buyer gets it |
-| 5. Without Redis, no seat is sold twice | reservations: with Redis unreachable, 50 people reserve and buy one seat, and one succeeds. bookings: these tests buy without any reservation, so only PostgreSQL protects the seats. 90 people buy overlapping groups and nobody gets part of an order |
+| 5. Without Redis, no seat is sold twice | reservations: 50 people go for one seat while Redis is down from the start, stops after the seat was reserved, or stops answering. Each time, one succeeds. bookings: these tests buy without any reservation, so only PostgreSQL protects the seats. 90 people buy overlapping groups and nobody gets part of an order |
 
-To check that the tests really guard these rules, each protection was removed on purpose. Removing the time limit, the owner check, the all-or-none script, the check at payment, `FOR UPDATE` or the ownership check before confirming each made at least one test fail.
+To check that the tests really guard these rules, each protection was removed on purpose. Removing the 10-minute limit, the owner check, the all-or-none script, the check at payment, `FOR UPDATE`, the ownership check before confirming or the limits on waiting for Redis each made at least one test fail.
 
 One gap is known: just removing `ORDER BY id` doesn't fail a test, because PostgreSQL usually happens to read the seats in the same order anyway. It doesn't promise to, so the `ORDER BY` has to stay. Locking in a random order does fail.
 

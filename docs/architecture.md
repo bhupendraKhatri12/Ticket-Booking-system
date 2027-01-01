@@ -151,13 +151,14 @@ This is a target budget for a user far from the main region:
 | --- | --- |
 | Network, user to main region and back | 250 ms |
 | Backend work | 30 ms |
+| Checking reservations in Redis | 5 ms |
 | Hold transaction | 30 ms |
 | Simulated payment | 50 ms |
 | Confirm transaction | 30 ms |
-| **Total** | **390 ms** |
+| **Total** | **395 ms** |
 
-- This leaves 110 ms spare for busy periods.
-- On a developer laptop, with no network distance, 50 buyers booking at once see a p95 of about 75 ms, including 50 ms of simulated payment. This checks the code path only; it doesn't prove the target under real load.
+- This leaves 105 ms spare for busy periods.
+- On a developer laptop, with no network distance, 50 buyers paying for reserved seats at once see a p95 of about 75 ms, including 50 ms of simulated payment. This checks the code path only; it doesn't prove the target under real load.
 - The unique index on the seat label finds the chosen seats directly.
 - Connections are kept open at the edge, so users don't pay for a new long-distance connection on each request.
 - A real payment provider can take longer than this whole budget. In that case the API would return as soon as the seats are held, and the page would wait for the payment result separately.

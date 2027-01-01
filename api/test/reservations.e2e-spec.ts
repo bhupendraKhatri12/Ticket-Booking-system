@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PaymentService } from '../src/bookings/payment.service.js';
 import { SeatLocksService } from '../src/reservations/seat-locks.service.js';
+import { RedisProxy } from './redis-proxy.js';
 import { startTestApp, type TestApp } from './start-test-app.js';
 
 const SEATS_PER_ROW = 20;
@@ -299,6 +300,75 @@ describe('Reservations (e2e)', () => {
       ).toHaveLength(49);
       expect(await test.available('L')).not.toContain('L7');
     });
+  });
+
+  describe('when Redis breaks after a buyer has reserved', () => {
+    let normal: TestApp;
+    let proxy: RedisProxy;
+
+    /** Resolves once reservations are kept in Redis again. */
+    const reservingWorks = () => {
+      const id = randomUUID();
+      return vi.waitFor(
+        async () => {
+          const { body } = await reserve(['A1'], id);
+          expect(body.secondsLeft).toBeGreaterThan(0);
+          await cancel(id, ['A1']);
+        },
+        { timeout: 4_000, interval: 100 },
+      );
+    };
+
+    beforeAll(async () => {
+      normal = test;
+      proxy = await RedisProxy.start();
+      test = await startTestApp(proxy.url);
+    });
+
+    afterAll(async () => {
+      await test.stop();
+      proxy.stop();
+      test = normal;
+    });
+
+    it.each([
+      { state: 'down', seat: 'C7' },
+      { state: 'silent', seat: 'D7' },
+    ] as const)(
+      'still sells the seat once, without a long wait, when Redis is $state',
+      async ({ state, seat }) => {
+        const charge = vi.spyOn(test.app.get(PaymentService), 'charge');
+        const reservationId = randomUUID();
+        const reserved = await reserve([seat], reservationId);
+        expect(reserved.body.secondsLeft).toBeGreaterThan(0);
+        expect((await buy([seat])).status).toBe(409);
+
+        proxy.set(state);
+        const start = performance.now();
+        const replies = await Promise.all([
+          buy([seat], { reservationId }),
+          ...Array.from({ length: 49 }, () => buy([seat])),
+        ]);
+        expect(performance.now() - start).toBeLessThan(3_000);
+
+        expect(replies.filter(({ status }) => status === 201)).toHaveLength(1);
+        expect(
+          replies.filter(({ body }) => body.code === 'SEATS_TAKEN'),
+        ).toHaveLength(49);
+        expect(charge).toHaveBeenCalledOnce();
+
+        // Only the first requests wait for Redis. After that, it counts as down.
+        const next = performance.now();
+        expect((await reserve([seat])).status).toBe(409);
+        expect(performance.now() - next).toBeLessThan(500);
+
+        // The seat stays sold, and reserving starts to work again by itself.
+        proxy.set('working');
+        await reservingWorks();
+        expect((await reserve([seat])).status).toBe(409);
+      },
+      10_000,
+    );
   });
 
   it('rejects invalid requests', async () => {

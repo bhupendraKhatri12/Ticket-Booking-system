@@ -60,6 +60,7 @@ After `npm run db:reset`, restart `npm run dev` so that the tables are created a
 - **Failed payment:** reserve a seat, set "Simulated payment" to "Fails" and pay. The seat stays reserved, so you can try again.
 - **Two buyers:** open the page in two windows and pick the same seat in both. Reserve it in one, and within 5 seconds the other says that it can't be booked now.
 - **Leaving:** reserve a seat and leave the page open. After 10 minutes the reservation is cancelled, and the seat is free for others.
+- **Redis outage:** run `docker compose stop redis` and buy a ticket. The page says that it can't hold seats, but the sale works. `npm run db:up` starts Redis again.
 
 ## System architecture
 
@@ -107,7 +108,7 @@ Two more safeguards back this up:
 - **One row per seat:** each seat has a single `booking_id`, so PostgreSQL can't record two owners, even if Redis is down.
 - **Idempotency keys:** a double click or network retry returns the original booking instead of making a second one.
 
-The [end-to-end tests](api/test) include 100 people reserving the same seat, 100 people buying the same seat, and 50 people trying to buy a seat while its owner pays. Each time, exactly one person gets it.
+The [end-to-end tests](api/test) include 100 people reserving the same seat, 100 people buying the same seat, 50 people trying to buy a seat while its owner pays, and 50 people going for one seat while Redis fails. Each time, exactly one person gets it.
 
 **[How booking works](docs/booking.md)** has the full flow with diagrams, code and examples.
 
