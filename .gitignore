@@ -11,6 +11,9 @@ coverage/
 # Logs
 *.log
 
+# Database backups hold customer data
+backups/
+
 # OS / editor
 .DS_Store
 .idea/

@@ -19,6 +19,8 @@
     "test:e2e": "npm run test:e2e --workspace api",
     "db:up": "docker compose up -d --wait && npm run migration:run -w api && npm run seed:run:relational -w api",
     "db:down": "docker compose down",
+    "db:backup": "docker compose exec backup sh /backup.sh now",
+    "db:restore": "docker compose exec backup sh /backup.sh restore",
     "db:reset": "docker compose down --volumes && npm run db:up"
   },
   "devDependencies": {

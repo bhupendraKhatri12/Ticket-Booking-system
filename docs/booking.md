@@ -221,6 +221,7 @@ Networks lose replies, so both steps can be repeated without harm:
 | The buyer pays late, and nobody took the seats | The booking succeeds |
 | The buyer pays late, and someone else has the seats | The booking is refused and nothing is charged |
 | A double click, or a retry after a lost reply | One reservation and one booking |
+| Too many people at once | Some requests are refused with "try again"; nothing is booked or charged for them |
 | Redis is down | Sales continue without reservations, and `secondsLeft` is `null`. PostgreSQL still sells each seat once |
 | Redis stops or loses its locks after a buyer has reserved | The buyer can still pay, but someone else may be faster. Whoever comes second is refused and not charged |
 | Redis is connected but doesn't answer | The first requests wait for up to 1 second. After that, it counts as down |

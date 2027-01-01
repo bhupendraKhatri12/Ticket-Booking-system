@@ -27,6 +27,16 @@ class EnvironmentVariablesValidator {
   @IsString()
   @IsOptional()
   API_PREFIX?: string;
+
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  APP_MAX_CONCURRENT_READS?: number;
+
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  APP_MAX_CONCURRENT_WRITES?: number;
 }
 
 export default registerAs<AppConfig>('app', () => {
@@ -40,5 +50,11 @@ export default registerAs<AppConfig>('app', () => {
       .split(',')
       .map((origin) => origin.trim())
       .filter((origin) => origin.length > 0),
+    maxConcurrentReads: process.env.APP_MAX_CONCURRENT_READS
+      ? parseInt(process.env.APP_MAX_CONCURRENT_READS, 10)
+      : 500,
+    maxConcurrentWrites: process.env.APP_MAX_CONCURRENT_WRITES
+      ? parseInt(process.env.APP_MAX_CONCURRENT_WRITES, 10)
+      : 200,
   };
 });

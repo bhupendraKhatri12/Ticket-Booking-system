@@ -55,8 +55,10 @@ export function useBooking() {
         setAttempt(undefined)
         outcome = { kind: 'failed', message: error.message, takenSeats: error.takenSeats }
       } else {
-        const isInProgress = error instanceof ApiError && error.status < 500
-        outcome = { kind: 'unclear', message: isInProgress ? error.message : UNKNOWN_OUTCOME }
+        // "Too many people" stays unclear too: an earlier try may have gone through.
+        const isExplained =
+          error instanceof ApiError && (error.status < 500 || error.code === 'OVERLOADED')
+        outcome = { kind: 'unclear', message: isExplained ? error.message : UNKNOWN_OUTCOME }
       }
     }
     setResult(outcome)

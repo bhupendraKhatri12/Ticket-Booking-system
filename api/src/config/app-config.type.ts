@@ -3,4 +3,6 @@ export type AppConfig = {
   port: number;
   apiPrefix: string;
   corsOrigins: string[];
+  maxConcurrentReads: number;
+  maxConcurrentWrites: number;
 };

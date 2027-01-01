@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import helmet from 'helmet';
 import type { AllConfigType } from './config/config.type.js';
+import { loadShedding } from './utils/load-shedding.js';
 import validationOptions from './utils/validation-options.js';
 
 /** Settings shared by the real server and the end-to-end tests. */
@@ -27,6 +28,18 @@ export function configureApp(app: INestApplication): INestApplication {
   app.enableCors({
     origin: corsOrigins.includes('*') ? '*' : corsOrigins,
   });
+
+  // After CORS, so that a browser can read the refusal.
+  app.use(
+    loadShedding({
+      maxReads: configService.getOrThrow('app.maxConcurrentReads', {
+        infer: true,
+      }),
+      maxWrites: configService.getOrThrow('app.maxConcurrentWrites', {
+        infer: true,
+      }),
+    }),
+  );
 
   app.enableShutdownHooks();
   app.setGlobalPrefix(

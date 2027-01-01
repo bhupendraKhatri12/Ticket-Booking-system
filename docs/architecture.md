@@ -2,7 +2,7 @@
 
 This is the design for the [requirements](requirement.md). For how a seat is reserved and sold, see [How booking works](booking.md). To run the project, see the [README](../README.md).
 
-> **Status:** the data model, API, booking flow and double-booking prevention are built. The sections on availability, scale and performance describe how the system would run in production; their numbers are targets and estimates.
+> **Status:** the data model, API, booking flow and double-booking prevention are built. How it would run at scale is in [Scale and availability](scaling.md).
 
 ## Contents
 
@@ -10,9 +10,7 @@ This is the design for the [requirements](requirement.md). For how a seat is res
 - [Data model](#data-model)
 - [API](#api)
 - [Booking and double-booking prevention](#booking-and-double-booking-prevention)
-- [Availability: 99.99%](#availability-9999)
-- [Scale: 1,000,000 daily users](#scale-1000000-daily-users)
-- [Performance: p95 under 500 ms](#performance-p95-under-500-ms)
+- [Scale, availability and performance](#scale-availability-and-performance)
 
 ## Code layout
 
@@ -111,6 +109,7 @@ When a reservation or booking doesn't go through, the response has a `code`:
 | 422 | none | The request body or query is invalid; `errors` names each field |
 | 400 | `UNKNOWN_SEATS` | A chosen seat doesn't exist in this hall |
 | 402 | `PAYMENT_FAILED` | The simulated payment failed. A reservation stays, so the buyer can try again |
+| 503 | `OVERLOADED` | Too many requests are in progress. Nothing was done with this one; try again after `Retry-After` seconds |
 | 409 | `SEATS_TAKEN` | Someone else has bought or reserved at least one of the seats, listed in `seats`; nothing was reserved, booked or charged |
 | 409 | `HOLD_EXPIRED` | The hold ran out and the booking didn't complete |
 | 409 | `BOOKING_IN_PROGRESS` | The first copy of this request is still running |
@@ -127,65 +126,6 @@ PostgreSQL decides who owns a seat, so no seat is sold twice even if Redis is do
 
 [How booking works](booking.md) has the full flow, the code of each step, what happens when things go wrong, and the tests that prove it.
 
-## Availability: 99.99%
+## Scale, availability and performance
 
-99.99% allows about 52 minutes of downtime a year, so recovery has to be automatic.
-
-```mermaid
-flowchart TB
-    users([Users worldwide]) --> edge["CDN + global load balancer"]
-    edge --> apiA["Backend copies<br/>Region A"]
-    edge --> apiB["Backend copies<br/>Region B"]
-    apiA --> cacheA[("Cache A")]
-    apiB --> cacheB[("Cache B")]
-    apiA --> primary
-    apiB -->|bookings| primary
-    apiB -->|reads| replica
-    subgraph regionA [Region A database]
-        primary[("Primary<br/>Zone 1")] -->|synchronous| standby[("Standby<br/>Zone 2")]
-    end
-    primary -->|asynchronous| replica[("Read replica<br/>Region B")]
-```
-
-- **A backend copy fails:** health checks remove it and the others continue.
-- **The main database fails:** the standby takes over. It is updated synchronously, so no confirmed booking is lost. Bookings pause briefly while it switches.
-- **Redis fails:** sales continue without reservations, and PostgreSQL still sells each seat only once. A standby copy of Redis would keep this short.
-- **A whole region fails:** traffic moves to the other region and its replica is promoted. That replica can be slightly behind, so recent bookings must be checked against payment records before sales reopen.
-- **During any database outage:** people can still view tickets from the cache, and bookings return a clear "try again" message.
-
-**Trade-off:** all bookings for an event go to one main database, which makes correctness simple but adds distance for faraway users. A database that accepts writes in several regions, such as CockroachDB or Spanner, would survive a region failure better, but each booking would be slower and it costs more to run.
-
-## Scale: 1,000,000 daily users
-
-These are estimates for the peak of 50,000 people at once:
-
-| Traffic | Assumption | Load |
-| --- | --- | --- |
-| Viewing availability | Each person refreshes every 5 seconds | 10,000 requests per second |
-| Booking | Each person tries to book once a minute | About 830 requests per second |
-
-- **Views** would come from a cache that refreshes about once a second, so the database sees only a few of these requests.
-- **Backend copies** are added automatically as load increases, because they keep no state.
-- **Connection pooling** (PgBouncer) lets many backend copies share a limited number of database connections.
-- **A waiting room** lets people in at a steady rate when a popular sale opens. This matters more with a seat map, because everyone wants the same few seats.
-- **More events** can be spread across several databases, because a booking only ever touches one event.
-
-## Performance: p95 under 500 ms
-
-This is a target budget for a user far from the main region:
-
-| Step | Budget |
-| --- | --- |
-| Network, user to main region and back | 250 ms |
-| Backend work | 30 ms |
-| Checking reservations in Redis | 5 ms |
-| Hold transaction | 30 ms |
-| Simulated payment | 50 ms |
-| Confirm transaction | 30 ms |
-| **Total** | **395 ms** |
-
-- This leaves 105 ms spare for busy periods.
-- On a developer laptop, with no network distance, 50 buyers paying for reserved seats at once see a p95 of about 75 ms, including 50 ms of simulated payment. This checks the code path only; it doesn't prove the target under real load.
-- The unique index on the seat label finds the chosen seats directly.
-- Connections are kept open at the edge, so users don't pay for a new long-distance connection on each request.
-- A real payment provider can take longer than this whole budget. In that case the API would return as soon as the seats are held, and the page would wait for the payment result separately.
+1,000,000 daily users, 50,000 at once, 99.99% availability and a booking p95 under 500 ms are covered in [Scale and availability](scaling.md), with load test results and what is still to be built.

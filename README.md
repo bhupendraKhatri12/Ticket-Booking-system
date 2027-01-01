@@ -9,8 +9,9 @@ A concert ticket booking app with a React + TypeScript frontend and a NestJS + T
 | Document | What it covers |
 | --- | --- |
 | [How booking works](docs/booking.md) | Reserving and paying step by step, double-booking prevention, what happens when things go wrong, and the tests that prove it |
-| [Architecture](docs/architecture.md) | Data model, API, scaling, availability and performance |
-| [Requirements](docs/requirement.md) | The original assignment brief, plus the seat map and reservations added to it |
+| [Architecture](docs/architecture.md) | Code layout, data model and API |
+| [Scale and availability](docs/scaling.md) | Load test results, the design for peak traffic, and what is still to be built |
+| [Requirements](docs/requirement.md) | The original assignment brief |
 
 ## Run the system
 
@@ -46,12 +47,24 @@ Run these from the root:
 | Command | What it does |
 | --- | --- |
 | `npm run db:reset` | Deletes all bookings and reservations and starts again with fresh databases |
+| `npm run db:backup` | Saves a backup of the database in `backups/` now |
+| `npm run db:restore -- <file>` | **Replaces** the database with a backup from `backups/` |
 | `npm test` | Runs the backend unit tests |
 | `npm run test:e2e` | Runs the reservation and booking tests against PostgreSQL and Redis, including the race conditions (needs `npm run db:up`) |
 | `npm run build` | Builds both apps |
 | `npm run lint` | Lints both apps |
 | `npm run dev:api` | Starts only the backend |
 | `npm run dev:frontend` | Starts only the frontend |
+
+### Backups
+
+While `npm run db:up` is running, the `backup` service saves one `pg_dump` a day as `backups/tickets-<date>.dump` and deletes those older than 7 days. The folder is not committed to Git. To restore, stop `npm run dev` first, then run for example:
+
+```bash
+npm run db:restore -- tickets-2027-01-01.dump
+```
+
+These backups sit on the same machine as the database. See [Backups](docs/scaling.md#backups) for what production needs.
 
 ### Things to try
 
@@ -115,11 +128,10 @@ The [end-to-end tests](api/test) include 100 people reserving the same seat, 100
 
 ## Availability, scale and performance
 
-These parts are a design, not something this repo runs. [Architecture](docs/architecture.md) has the detail.
+[Scale and availability](docs/scaling.md) is the full design for 1,000,000 daily users, 50,000 at once, 99.99% availability and a booking p95 under 500 ms.
 
-- **99.99% availability:** this allows about 52 minutes of downtime a year. The backend would run in at least two regions, and the database would have a standby in a second zone that takes over automatically.
-- **1,000,000 daily users, 50,000 at once:** most traffic is people viewing availability, which would come from a cache refreshed about once a second. Only bookings would reach the main database, and a waiting room would absorb the rush when sales open.
-- **Booking p95 under 500 ms:** booking transactions are short and never stay open during payment, so buyers who want the same seat wait only milliseconds for each other. Most of the time budget goes to the network distance for faraway users.
+- **Under too much load** the backend refuses the excess at once with "try again", and keeps serving the rest. Page views are limited separately from bookings.
+- **Measured on one laptop:** half of the peak load meets the target. At the full peak it stays up and sells correctly, but refuses about a quarter of views and misses the p95. The full peak needs a CDN, more machines and a load test on real infrastructure.
 
 ## Decisions and trade-offs
 
