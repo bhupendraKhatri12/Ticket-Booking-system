@@ -16,6 +16,24 @@ services:
       timeout: 3s
       retries: 15
 
+  # Backs up the database once a day into ./backups. See scripts/backup.sh.
+  backup:
+    image: postgres:17-alpine
+    environment:
+      PGHOST: db
+      PGUSER: tickets
+      PGPASSWORD: tickets
+      PGDATABASE: tickets
+    volumes:
+      - ./scripts/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+    command: sh /backup.sh daily
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+
   redis:
     image: redis:8-alpine
     # Locks only matter for 10 minutes, so nothing is saved to disk.

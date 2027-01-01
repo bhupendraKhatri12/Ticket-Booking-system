@@ -15,6 +15,9 @@ export const formatPrice = (cents: number) => usd.format(cents / 100)
 export const formatDateTime = (iso: string) => dateTime.format(new Date(iso))
 export const formatSeatCount = (count: number) => `${count} ${count === 1 ? 'seat' : 'seats'}`
 
+export const formatTimeLeft = (seconds: number) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+
 /** The same words as the API's SEATS_TAKEN error. */
 export const formatTaken = (seats: string[]) =>
   seats.length === 1

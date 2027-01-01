@@ -9,11 +9,10 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
-import {
-  reserveSeatsSchema,
-  seatListSchema,
-  type ReserveSeats,
-} from './reservation.schema.js';
+import { ApiNoContentResponse, ApiOkResponse, ApiTags } from '@nestjs/swagger';
+import { Reservation } from './domain/reservation.js';
+import { CancelReservationDto } from './dto/cancel-reservation.dto.js';
+import { ReserveSeatsDto } from './dto/reserve-seats.dto.js';
 import { ReservationsService } from './reservations.service.js';
 
 /**
@@ -21,24 +20,28 @@ import { ReservationsService } from './reservations.service.js';
  * send the same request again and get its own reservation back, instead of being
  * told that its seats are taken.
  */
-@Controller('reservations')
+@ApiTags('Reservations')
+@Controller({ path: 'reservations', version: '1' })
 export class ReservationsController {
-  constructor(private readonly reservations: ReservationsService) {}
+  constructor(private readonly reservationsService: ReservationsService) {}
 
+  @ApiOkResponse({ type: Reservation })
   @Put(':id')
+  @HttpCode(HttpStatus.OK)
   reserve(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body({ schema: reserveSeatsSchema }) { seats }: ReserveSeats,
-  ) {
-    return this.reservations.reserve(id, seats);
+    @Body() reserveSeatsDto: ReserveSeatsDto,
+  ): Promise<Reservation> {
+    return this.reservationsService.reserve(id, reserveSeatsDto.seats);
   }
 
+  @ApiNoContentResponse()
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   cancel(
     @Param('id', ParseUUIDPipe) id: string,
-    @Query('seats', { schema: seatListSchema }) seats: string[],
-  ) {
-    return this.reservations.cancel(id, seats);
+    @Query() query: CancelReservationDto,
+  ): Promise<void> {
+    return this.reservationsService.cancel(id, query.seats);
   }
 }

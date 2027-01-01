@@ -1,15 +1,44 @@
+/// <reference types="vite/client" />
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
+import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
+import { BookingEntity } from '../src/bookings/infrastructure/persistence/relational/entities/booking.entity.js';
 import { configureApp } from '../src/configure-app.js';
+import { TicketSeedService } from '../src/database/seeds/relational/ticket/ticket-seed.service.js';
+import { TicketEntity } from '../src/tickets/infrastructure/persistence/relational/entities/ticket.entity.js';
+import { TierEntity } from '../src/tickets/infrastructure/persistence/relational/entities/tier.entity.js';
 
 const DATABASE_URL =
   process.env.DATABASE_URL ??
   'postgres://tickets:tickets@localhost:5433/tickets';
-const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6380';
+
+const migrations = Object.values(
+  import.meta.glob<Record<string, new () => object>>(
+    '../src/database/migrations/*.ts',
+    { eager: true },
+  ),
+).flatMap((exports) => Object.values(exports));
+
+/** Creates the tables and seats, as "npm run db:up" does. */
+async function setUpDatabase(url: string) {
+  const dataSource = new DataSource({
+    type: 'postgres',
+    url,
+    entities: [TierEntity, TicketEntity, BookingEntity],
+    migrations,
+  });
+  await dataSource.initialize();
+  await dataSource.runMigrations();
+  await new TicketSeedService(
+    dataSource.getRepository(TierEntity),
+    dataSource.getRepository(TicketEntity),
+  ).run();
+  await dataSource.destroy();
+}
 
 export interface TestApp {
   app: INestApplication;
@@ -26,7 +55,9 @@ export interface TestApp {
  * their locks are what is being tested. It gets its own database schema and
  * Redis key prefix, so your data is safe.
  */
-export async function startTestApp(): Promise<TestApp> {
+export async function startTestApp(
+  redisAddress = process.env.REDIS_URL ?? 'redis://localhost:6380',
+): Promise<TestApp> {
   const name = `test_${randomUUID().replaceAll('-', '')}`;
 
   const admin = new Client({ connectionString: DATABASE_URL });
@@ -35,8 +66,9 @@ export async function startTestApp(): Promise<TestApp> {
 
   const databaseUrl = new URL(DATABASE_URL);
   databaseUrl.searchParams.set('options', `-c search_path=${name}`);
-  const redisUrl = new URL(REDIS_URL);
+  const redisUrl = new URL(redisAddress);
   redisUrl.searchParams.set('keyPrefix', `${name}:`);
+  await setUpDatabase(databaseUrl.toString());
   vi.stubEnv('DATABASE_URL', databaseUrl.toString());
   vi.stubEnv('REDIS_URL', redisUrl.toString());
 
@@ -48,14 +80,14 @@ export async function startTestApp(): Promise<TestApp> {
   vi.unstubAllEnvs();
 
   const url = await app.getUrl();
-  const redis = new Redis(redisUrl.toString());
+  const redis = new Redis(redisUrl.toString(), { lazyConnect: true });
 
   return {
     app,
     url,
     redis,
     available: async (row) => {
-      const response = await fetch(`${url}/api/tickets`);
+      const response = await fetch(`${url}/api/v1/tickets`);
       const { tiers } = (await response.json()) as {
         tiers: {
           seats: { label: string; row: string; available: boolean }[];

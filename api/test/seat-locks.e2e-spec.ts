@@ -1,11 +1,10 @@
 import { Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Redis } from 'ioredis';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  RESERVATION_SECONDS,
-  SeatLocksService,
-} from '../src/reservations/seat-locks.service.js';
+import { SeatLockRedisRepository } from '../src/reservations/infrastructure/persistence/redis/repositories/seat-lock.repository.js';
+import { RESERVATION_SECONDS } from '../src/reservations/infrastructure/persistence/seat-lock.repository.js';
 
 // These tests need the real Redis ("npm run db:up"). Every test has its own key
 // prefix, so your locks are safe. What is left over expires by itself.
@@ -14,12 +13,12 @@ const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6380';
 describe('Seat locks (e2e)', () => {
   let redis: Redis;
   let prefix: string;
-  let locks: SeatLocksService;
+  let locks: SeatLockRedisRepository;
 
   const connect = async (url: string) => {
-    vi.stubEnv('REDIS_URL', url);
-    const service = new SeatLocksService();
-    vi.unstubAllEnvs();
+    const service = new SeatLockRedisRepository(
+      new ConfigService({ redis: { url } }),
+    );
     await service.onModuleInit();
     return service;
   };
@@ -50,7 +49,7 @@ describe('Seat locks (e2e)', () => {
     redis.disconnect();
   });
 
-  it('gives a seat to only one of 100 buyers', async () => {
+  it('should give a seat to only one of 100 buyers', async () => {
     const results = await Promise.all(
       Array.from({ length: 100 }, () => locks.lock(randomUUID(), ['B7'])),
     );
@@ -60,16 +59,16 @@ describe('Seat locks (e2e)', () => {
     expect(winners[0].secondsLeft).toBeGreaterThan(0);
   });
 
-  it('locks all the seats of an order, or none of them', async () => {
+  it('should lock all the seats of an order, or none of them', async () => {
     await locks.lock('first', ['B7']);
 
     expect(await locks.lock('second', ['B6', 'B7', 'B8'])).toMatchObject({
       taken: ['B7'],
     });
-    expect(await locks.lockedByOthers(['B6', 'B7', 'B8'])).toEqual(['B7']);
+    expect(await locks.findLockedByOthers(['B6', 'B7', 'B8'])).toEqual(['B7']);
   });
 
-  it('frees the seats after 10 minutes if the buyer freezes or leaves', async () => {
+  it('should free the seats after 10 minutes if the buyer freezes or leaves', async () => {
     const seats = ['B7', 'B8'];
     await locks.lock('gone', seats);
     for (const seat of seats) {
@@ -88,7 +87,7 @@ describe('Seat locks (e2e)', () => {
     });
   });
 
-  it('gives a reservation no extra time when it is repeated', async () => {
+  it('should give a reservation no extra time when it is repeated', async () => {
     await locks.lock('buyer', ['B7']);
     await setMsLeft('B7', 5_000);
 
@@ -98,31 +97,44 @@ describe('Seat locks (e2e)', () => {
     expect(await msLeft('B7')).toBeLessThanOrEqual(5_000);
   });
 
-  it('lets only the owner unlock a seat', async () => {
+  it('should let only the owner unlock a seat', async () => {
     await locks.lock('owner', ['B7']);
 
     await locks.unlock('someone-else', ['B7']);
-    expect(await locks.lockedByOthers(['B7'])).toEqual(['B7']);
+    expect(await locks.findLockedByOthers(['B7'])).toEqual(['B7']);
 
     await locks.unlock('owner', ['B7']);
-    expect(await locks.lockedByOthers(['B7'])).toEqual([]);
+    expect(await locks.findLockedByOthers(['B7'])).toEqual([]);
   });
 
-  it("doesn't count a buyer's own seats as locked by others", async () => {
+  it("should not count a buyer's own seats as locked by others", async () => {
     await locks.lock('owner', ['B7']);
 
-    expect(await locks.lockedByOthers(['B7', 'B8'], 'owner')).toEqual([]);
-    expect(await locks.lockedByOthers(['B7', 'B8'], 'other')).toEqual(['B7']);
+    expect(await locks.findLockedByOthers(['B7', 'B8'], 'owner')).toEqual([]);
+    expect(await locks.findLockedByOthers(['B7', 'B8'], 'other')).toEqual([
+      'B7',
+    ]);
   });
 
-  it('counts no seat as locked when Redis is unreachable', async () => {
+  it('should still see the locks when the API is too busy to read the answer', async () => {
+    await locks.lock('owner', ['B7']);
+
+    const answer = locks.findLockedByOthers(['B7']);
+    const end = Date.now() + 500;
+    while (Date.now() < end) {
+      // Keep the process busy.
+    }
+    expect(await answer).toEqual(['B7']);
+  });
+
+  it('should count no seat as locked when Redis is unreachable', async () => {
     const offline = await connect('redis://localhost:1');
 
     expect(await offline.lock('buyer', ['B7'])).toEqual({
       taken: [],
       secondsLeft: null,
     });
-    expect(await offline.lockedByOthers(['B7'])).toEqual([]);
+    expect(await offline.findLockedByOthers(['B7'])).toEqual([]);
     await expect(offline.unlock('buyer', ['B7'])).resolves.toBeUndefined();
     offline.onApplicationShutdown();
   });

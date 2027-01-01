@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { PaymentService } from '../src/bookings/payment.service.js';
-import { DatabaseService } from '../src/database/database.service.js';
+import { DataSource } from 'typeorm';
+import { PaymentGateway } from '../src/bookings/infrastructure/payment/payment.gateway.js';
 import { startTestApp, type TestApp } from './start-test-app.js';
 
 const SEATS_PER_ROW = 20;
@@ -19,8 +19,8 @@ interface Reply {
 
 describe('Bookings (e2e)', () => {
   let test: TestApp;
-  let db: DatabaseService;
-  let payments: PaymentService;
+  let db: DataSource;
+  let payments: PaymentGateway;
   let url: string;
   let available: TestApp['available'];
 
@@ -31,7 +31,7 @@ describe('Bookings (e2e)', () => {
       paymentOutcome = 'success',
     }: { key?: string; paymentOutcome?: string } = {},
   ): Promise<Reply> => {
-    const response = await fetch(`${url}/api/bookings`, {
+    const response = await fetch(`${url}/api/v1/bookings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify({
@@ -52,8 +52,8 @@ describe('Bookings (e2e)', () => {
   beforeAll(async () => {
     test = await startTestApp();
     ({ url, available } = test);
-    db = test.app.get(DatabaseService);
-    payments = test.app.get(PaymentService);
+    db = test.app.get(DataSource);
+    payments = test.app.get(PaymentGateway);
   });
 
   beforeEach(async () => {
@@ -68,8 +68,8 @@ describe('Bookings (e2e)', () => {
     await test?.stop();
   });
 
-  it('lists every seat by row and number, from front to back', async () => {
-    const response = await fetch(`${url}/api/tickets`);
+  it('should list every seat by row and number, from front to back', async () => {
+    const response = await fetch(`${url}/api/v1/tickets`);
     const { tiers } = (await response.json()) as {
       tiers: { code: string; priceCents: number; seats: { row: string }[] }[];
     };
@@ -90,7 +90,7 @@ describe('Bookings (e2e)', () => {
     expect([...new Set(rows)].join('')).toBe('ABCDEFGHIJKL');
   });
 
-  it('books the chosen seats and charges the right total', async () => {
+  it('should book the chosen seats and charge the right total', async () => {
     const { status, body } = await book(['C10', 'B7', 'B8', 'C9']);
 
     expect(status).toBe(201);
@@ -100,7 +100,7 @@ describe('Bookings (e2e)', () => {
     expect(await available('B')).not.toContain('B7');
   });
 
-  it('says which seats are taken, and books none of the others', async () => {
+  it('should say which seats are taken, and book none of the others', async () => {
     await book(['B7']);
     const { status, body } = await book(['B6', 'B7', 'B8']);
 
@@ -123,7 +123,7 @@ describe('Bookings (e2e)', () => {
       expect(refund).not.toHaveBeenCalled();
     };
 
-    it('sells a seat to only one of 100 buyers', async () => {
+    it('should sell a seat to only one of 100 buyers', async () => {
       const refund = vi.spyOn(payments, 'refund');
       const replies = await Promise.all(
         Array.from({ length: 100 }, () => book(['B7'])),
@@ -135,7 +135,7 @@ describe('Bookings (e2e)', () => {
       expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
-    it('never sells part of an order, or a seat twice, when orders overlap', async () => {
+    it('should never sell part of an order, or a seat twice, when orders overlap', async () => {
       const refund = vi.spyOn(payments, 'refund');
       // Buyer n wants seats n, n+1 and n+2, so everyone overlaps with others.
       const orders = Array.from({ length: 90 }, (_, i) =>
@@ -157,7 +157,7 @@ describe('Bookings (e2e)', () => {
     });
   });
 
-  it('frees a seat if a transaction gets stuck while holding its lock', async () => {
+  it('should free a seat if a transaction gets stuck while holding its lock', async () => {
     let unstick!: () => void;
     const stuckForever = new Promise<void>((resolve) => (unstick = resolve));
     let onLocked!: () => void;
@@ -180,7 +180,7 @@ describe('Bookings (e2e)', () => {
   });
 
   describe('when a request is repeated with the same key', () => {
-    it('returns the original booking', async () => {
+    it('should return the original booking', async () => {
       const key = randomUUID();
       const first = await book(['B7'], { key });
       const second = await book(['B7'], { key });
@@ -189,7 +189,7 @@ describe('Bookings (e2e)', () => {
       expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
-    it('creates one booking even if the copies arrive together', async () => {
+    it('should create one booking even if the copies arrive together', async () => {
       const key = randomUUID();
       const replies = await Promise.all(
         Array.from({ length: 10 }, () => book(['B7'], { key })),
@@ -203,7 +203,7 @@ describe('Bookings (e2e)', () => {
       expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
-    it('rejects a different order', async () => {
+    it('should reject a different order', async () => {
       const key = randomUUID();
       await book(['B7'], { key });
       const { status, body } = await book(['B8'], { key });
@@ -213,7 +213,7 @@ describe('Bookings (e2e)', () => {
     });
   });
 
-  it('puts seats back on sale when the payment fails', async () => {
+  it('should put seats back on sale when the payment fails', async () => {
     const key = randomUUID();
     const failing = { key, paymentOutcome: 'failure' };
     const { status, body } = await book(['B7', 'B8'], failing);
@@ -236,7 +236,7 @@ describe('Bookings (e2e)', () => {
       );
     };
 
-    it('refunds the first buyer if someone else took a seat', async () => {
+    it('should refund the first buyer if someone else took a seat', async () => {
       const refund = vi.spyOn(payments, 'refund');
       let faster: Reply | undefined;
       vi.spyOn(payments, 'charge').mockImplementationOnce(async () => {
@@ -254,7 +254,7 @@ describe('Bookings (e2e)', () => {
       expect(await available('B')).toHaveLength(SEATS_PER_ROW - 1);
     });
 
-    it('still completes the booking if the seats are free', async () => {
+    it('should still complete the booking if the seats are free', async () => {
       vi.spyOn(payments, 'charge').mockImplementationOnce(async () => {
         await expireHolds();
         return true;
@@ -265,14 +265,14 @@ describe('Bookings (e2e)', () => {
     });
   });
 
-  it('rejects invalid requests', async () => {
-    expect((await book([])).status).toBe(400);
+  it('should reject invalid requests', async () => {
+    expect((await book([])).status).toBe(422);
     expect((await book(['B7'], { key: '' })).status).toBe(400);
     const { status, body } = await book(['B7', 'Z99']);
     expect(status).toBe(400);
     expect(body.code).toBe('UNKNOWN_SEATS');
-    expect((await fetch(`${url}/api/bookings/not-an-id`)).status).toBe(400);
-    expect((await fetch(`${url}/api/bookings/${randomUUID()}`)).status).toBe(
+    expect((await fetch(`${url}/api/v1/bookings/not-an-id`)).status).toBe(400);
+    expect((await fetch(`${url}/api/v1/bookings/${randomUUID()}`)).status).toBe(
       404,
     );
   });

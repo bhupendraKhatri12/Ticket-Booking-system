@@ -1,63 +1,43 @@
 import { Injectable } from '@nestjs/common';
-import { DatabaseService } from '../database/database.service.js';
-import { IS_AVAILABLE_SQL } from '../database/schema.js';
-import { SeatLocksService } from '../reservations/seat-locks.service.js';
-
-export interface Seat {
-  /** Row and number together, for example B7. */
-  label: string;
-  row: string;
-  number: number;
-  /** Whether the seat can be booked right now: not sold, and not reserved. */
-  available: boolean;
-}
-
-export interface TierSeats {
-  code: string;
-  name: string;
-  priceCents: number;
-  seats: Seat[];
-}
+import { SeatLockRepository } from '../reservations/infrastructure/persistence/seat-lock.repository.js';
+import type { Tier } from './domain/tier.js';
+import { TicketRepository } from './infrastructure/persistence/ticket.repository.js';
 
 @Injectable()
 export class TicketsService {
+  private pending?: Promise<Tier[]>;
+
   constructor(
-    private readonly db: DatabaseService,
-    private readonly locks: SeatLocksService,
+    private readonly ticketRepository: TicketRepository,
+    private readonly seatLockRepository: SeatLockRepository,
   ) {}
 
   /**
    * Every seat, from the front of the hall to the back. A snapshot for display
    * only: it can be out of date by the time the user books, so the booking step
    * always checks again under a lock.
+   *
+   * Requests that arrive while one is being read share its answer, so a crowd
+   * costs one database read at a time instead of one each.
    */
-  async listSeats(): Promise<TierSeats[]> {
-    const { rows } = await this.db.query<TierSeats>(`
-      SELECT tiers.code,
-             tiers.name,
-             tiers.price_cents AS "priceCents",
-             json_agg(
-               json_build_object(
-                 'label', tickets.label,
-                 'row', tickets.seat_row,
-                 'number', tickets.seat_number,
-                 'available', ${IS_AVAILABLE_SQL}
-               )
-               ORDER BY tickets.seat_row, tickets.seat_number
-             ) AS seats
-      FROM tiers
-      JOIN tickets ON tickets.tier = tiers.code
-      GROUP BY tiers.code
-      ORDER BY tiers.sort_order
-    `);
+  findTiersWithSeats(): Promise<Tier[]> {
+    this.pending ??= this.readTiersWithSeats().finally(() => {
+      this.pending = undefined;
+    });
+    return this.pending;
+  }
 
-    const seats = rows.flatMap((tier) => tier.seats);
+  private async readTiersWithSeats(): Promise<Tier[]> {
+    const tiers = await this.ticketRepository.findTiersWithSeats();
+    const seats = tiers.flatMap((tier) => tier.seats);
     const locked = new Set(
-      await this.locks.lockedByOthers(seats.map(({ label }) => label)),
+      await this.seatLockRepository.findLockedByOthers(
+        seats.map(({ label }) => label),
+      ),
     );
     for (const seat of seats) {
       seat.available &&= !locked.has(seat.label);
     }
-    return rows;
+    return tiers;
   }
 }

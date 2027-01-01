@@ -1,11 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { PaymentOutcome } from './api'
-import { formatDateTime, formatPrice, formatSeatCount, formatTaken } from './format'
+import {
+  formatDateTime,
+  formatPrice,
+  formatSeatCount,
+  formatTaken,
+  formatTimeLeft,
+} from './format'
 import { EVENT, USERS } from './mockData'
 import { ResultMessage } from './ResultMessage'
 import { SeatLegend } from './SeatIcon'
 import { SeatMap } from './SeatMap'
 import { useBooking } from './useBooking'
+import { useReservation } from './useReservation'
 import { useTiers } from './useTiers'
 import './App.css'
 
@@ -14,15 +21,21 @@ const MAX_SEATS_PER_BOOKING = 10
 
 export default function App() {
   const { tiers, isOffline, refresh } = useTiers()
-  const { book, result } = useBooking()
-  const [isBooking, setIsBooking] = useState(false)
-  const [selected, setSelected] = useState<string[]>([])
-  const [userId, setUserId] = useState(USERS[0].id)
-  const [paymentOutcome, setPaymentOutcome] = useState<PaymentOutcome>('success')
+  const { reservation, secondsLeft, isTimeUp, reserve, cancel, forget } = useReservation()
+  const { book, result, clearResult, unfinishedOrder } = useBooking()
+  /** What we are waiting for, as shown on the button. */
+  const [busy, setBusy] = useState<string>()
+  const [notice, setNotice] = useState<string>()
+  const [selected, setSelected] = useState(unfinishedOrder?.seats ?? reservation?.seats ?? [])
+  const [userId, setUserId] = useState(unfinishedOrder?.userId ?? USERS[0].id)
+  const [paymentOutcome, setPaymentOutcome] = useState<PaymentOutcome>(
+    unfinishedOrder?.paymentOutcome ?? 'success',
+  )
 
-  // Until we know how a booking went, its seats may show as taken by ourselves.
-  // Keep the order exactly as it is, so that checking again repeats the same one.
-  const isLocked = isBooking || result?.kind === 'unclear'
+  const isUnclear = result?.kind === 'unclear'
+  // The seat map shows our own reserved seats as taken, like everyone else's. So
+  // while the order is locked, keep it exactly as it is.
+  const isLocked = busy !== undefined || reservation !== undefined || isUnclear
 
   // Never order a seat that someone else took after it was picked.
   const lines = (tiers ?? [])
@@ -38,32 +51,115 @@ export default function App() {
   const totalCents = lines.reduce((sum, line) => sum + line.tier.priceCents * line.seats.length, 0)
 
   function toggleSeat(seat: string) {
+    setNotice(undefined)
     setSelected(seats.includes(seat) ? seats.filter((s) => s !== seat) : [...seats, seat])
   }
 
-  async function handleSubmit(event: React.FormEvent) {
-    event.preventDefault()
-    setIsBooking(true)
+  async function handleReserve() {
+    setBusy('Reserving…')
+    setNotice(undefined)
+    clearResult()
     // Drop lost seats for good. Otherwise they would come back into the order
-    // while it is locked, and "Check again" would send a different one.
+    // now that it is locked.
     setSelected(seats)
-    const outcome = await book({ userId, seats, paymentOutcome })
-    if (outcome.kind === 'confirmed') {
-      setSelected([])
-    } else if (outcome.kind === 'failed') {
-      setSelected(seats.filter((seat) => !outcome.takenSeats.includes(seat)))
+    const refusal = await reserve(seats)
+    if (refusal) {
+      setNotice(refusal.message)
+      setSelected(seats.filter((seat) => !refusal.takenSeats.includes(seat)))
+      await refresh()
     }
-    await refresh()
-    setIsBooking(false)
+    setBusy(undefined)
   }
 
-  let buttonText = 'Choose a seat to book'
-  if (isBooking) {
-    buttonText = 'Booking…'
-  } else if (isLocked) {
+  async function handlePay() {
+    // The page may have been frozen past the deadline. If a payment is already on
+    // its way, though, first find out how it went.
+    if (isTimeUp() && !isUnclear) {
+      return handleTimeUp()
+    }
+    setBusy('Paying…')
+    setNotice(undefined)
+    const outcome = await book({ userId, seats, reservationId: reservation?.id, paymentOutcome })
+    if (outcome.kind === 'confirmed') {
+      setSelected([])
+      forget()
+      await refresh()
+    } else if (outcome.kind === 'failed' && outcome.takenSeats.length > 0) {
+      await release(seats)
+    }
+    setBusy(undefined)
+  }
+
+  async function handleCancel() {
+    setBusy('Cancelling…')
+    setNotice(undefined)
+    clearResult()
+    if (await cancel()) {
+      setSelected([])
+      forget()
+      await refresh()
+    } else {
+      setNotice('We couldn’t cancel your reservation. Try again, or let it run out by itself.')
+    }
+    setBusy(undefined)
+  }
+
+  async function handleTimeUp() {
+    setBusy('Time is up…')
+    clearResult()
+    const { free, lost } = await release(reservation?.seats ?? [])
+    const whatNow =
+      lost.length > 0
+        ? formatTaken(lost)
+        : free.length > 0
+          ? 'Your seats are still free, so you can reserve them again.'
+          : ''
+    setNotice(`Your reservation was cancelled because time ran out. ${whatNow}`)
+    setBusy(undefined)
+  }
+
+  /** Ends the reservation, and keeps the seats selected that are still free. */
+  async function release(wanted: string[]) {
+    const isUnlocked = await cancel()
+    // Only a map from after the unlock tells our own lock from someone else's.
+    const latest = await refresh()
+    const available = new Set(
+      latest?.flatMap((tier) => tier.seats.filter((s) => s.available).map((s) => s.label)),
+    )
+    const isKnown = isUnlocked && latest !== undefined
+    const free = isKnown ? wanted.filter((seat) => available.has(seat)) : []
+    const lost = isKnown ? wanted.filter((seat) => !available.has(seat)) : []
+    setSelected(free)
+    forget()
+    return { free, lost }
+  }
+
+  const onTimeUp = useEffectEvent(handleTimeUp)
+  const shouldEnd = secondsLeft === 0 && busy === undefined && !isUnclear
+  useEffect(() => {
+    if (shouldEnd) {
+      onTimeUp()
+    }
+  }, [shouldEnd])
+
+  const isPaying = reservation?.isConfirmed || isUnclear
+
+  function handleSubmit(event: React.FormEvent) {
+    event.preventDefault()
+    return isPaying ? handlePay() : handleReserve()
+  }
+
+  let buttonText = 'Choose a seat to reserve'
+  if (busy) {
+    buttonText = busy
+  } else if (isUnclear) {
     buttonText = 'Check again'
+  } else if (isPaying) {
+    buttonText = `Pay ${formatPrice(totalCents)}`
+  } else if (reservation) {
+    buttonText = 'Try again'
   } else if (seats.length > 0) {
-    buttonText = `Book ${formatSeatCount(seats.length)}`
+    buttonText = `Reserve ${formatSeatCount(seats.length)}`
   }
 
   return (
@@ -131,32 +227,79 @@ export default function App() {
             </p>
           )}
 
-          <label>
-            Book as
-            <select value={userId} disabled={isLocked} onChange={(e) => setUserId(e.target.value)}>
-              {USERS.map((user) => (
-                <option key={user.id} value={user.id}>
-                  {user.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Simulated payment
-            <select
-              value={paymentOutcome}
-              disabled={isLocked}
-              onChange={(e) => setPaymentOutcome(e.target.value as PaymentOutcome)}
+          {isPaying && !isUnclear && (
+            <p
+              className={`countdown ${secondsLeft !== null && secondsLeft <= 60 ? 'ending' : ''}`}
+              role="timer"
             >
-              <option value="success">Succeeds</option>
-              <option value="failure">Fails</option>
-            </select>
-          </label>
+              {secondsLeft === null ? (
+                'We can’t hold seats at the moment, so pay soon: someone else could be faster.'
+              ) : (
+                <>
+                  Your seats are reserved for <strong>{formatTimeLeft(secondsLeft)}</strong>
+                </>
+              )}
+            </p>
+          )}
+          {reservation && !isPaying && !busy && (
+            <p className="message error" role="alert">
+              We couldn’t tell whether your seats were reserved. Please try again.
+            </p>
+          )}
+          {isPaying && (
+            <>
+              <label>
+                Book as
+                <select
+                  value={userId}
+                  disabled={busy !== undefined || isUnclear}
+                  onChange={(e) => setUserId(e.target.value)}
+                >
+                  {USERS.map((user) => (
+                    <option key={user.id} value={user.id}>
+                      {user.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Simulated payment
+                <select
+                  value={paymentOutcome}
+                  disabled={busy !== undefined || isUnclear}
+                  onChange={(e) => setPaymentOutcome(e.target.value as PaymentOutcome)}
+                >
+                  <option value="success">Succeeds</option>
+                  <option value="failure">Fails</option>
+                </select>
+              </label>
+            </>
+          )}
 
-          <button type="submit" className="primary" disabled={isBooking || seats.length === 0}>
+          {notice && (
+            <p className="message error" role="alert">
+              {notice}
+            </p>
+          )}
+          {result && <ResultMessage result={result} />}
+
+          <button
+            type="submit"
+            className="primary"
+            disabled={busy !== undefined || seats.length === 0}
+          >
             {buttonText}
           </button>
-          {result && <ResultMessage result={result} />}
+          {reservation && !isUnclear && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy !== undefined}
+              onClick={handleCancel}
+            >
+              Cancel reservation
+            </button>
+          )}
         </section>
       </form>
     </main>

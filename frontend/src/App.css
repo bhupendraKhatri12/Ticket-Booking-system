@@ -250,6 +250,27 @@ select {
   cursor: pointer;
 }
 
+.secondary {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+
+.secondary:disabled {
+  opacity: 0.45;
+}
+
+.countdown strong {
+  font-size: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.countdown.ending strong {
+  color: var(--error);
+}
+
 .message {
   padding: 12px;
   border-radius: 8px;
