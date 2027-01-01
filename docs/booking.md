@@ -222,6 +222,8 @@ Networks lose replies, so both steps can be repeated without harm:
 | The buyer pays late, and someone else has the seats | The booking is refused and nothing is charged |
 | A double click, or a retry after a lost reply | One reservation and one booking |
 | Too many people at once | Some requests are refused with "try again"; nothing is booked or charged for them |
+| PostgreSQL is down | Nothing is sold. Requests get "try again" at once, and the page shows the last known seats with a warning |
+| PostgreSQL fails after the payment but before the sale is recorded | The backend still tries, even if it has stopped sending other requests there. If that fails too, the payment needs a refund, as in the crash below |
 | Redis is down | Sales continue without reservations, and `secondsLeft` is `null`. PostgreSQL still sells each seat once |
 | Redis stops or loses its locks after a buyer has reserved | The buyer can still pay, but someone else may be faster. Whoever comes second is refused and not charged |
 | Redis is connected but doesn't answer | The first requests wait for up to 1 second. After that, it counts as down |
@@ -263,4 +265,5 @@ One gap is known: just removing `ORDER BY id` doesn't fail a test, because Postg
 
 - **Reserving many seats:** there are no accounts, so one person could block many seats by making many reservations. A real system would limit reservations per account.
 - **Reservation ids are secret:** anyone who knows a reservation's id can use or cancel it. The API never shows them to other buyers.
+- **No time limit on payment:** the simulated one always answers. A real provider may not, and would need a limit and a check afterwards whether the money was taken.
 - **One Redis:** if it restarts, current reservations are lost. Buyers can still pay, but someone else may be faster.

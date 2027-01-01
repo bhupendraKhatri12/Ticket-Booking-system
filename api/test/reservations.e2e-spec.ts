@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PaymentGateway } from '../src/bookings/infrastructure/payment/payment.gateway.js';
 import { SeatLockRepository } from '../src/reservations/infrastructure/persistence/seat-lock.repository.js';
-import { RedisProxy } from './redis-proxy.js';
-import { startTestApp, type TestApp } from './start-test-app.js';
+import { ServiceProxy } from './service-proxy.js';
+import { REDIS_URL, startTestApp, type TestApp } from './start-test-app.js';
 
 const SEATS_PER_ROW = 20;
 
@@ -274,7 +274,7 @@ describe('Reservations (e2e)', () => {
 
     beforeAll(async () => {
       normal = test;
-      test = await startTestApp('redis://localhost:1');
+      test = await startTestApp({ redisAddress: 'redis://localhost:1' });
     });
 
     afterAll(async () => {
@@ -304,7 +304,7 @@ describe('Reservations (e2e)', () => {
 
   describe('when Redis breaks after a buyer has reserved', () => {
     let normal: TestApp;
-    let proxy: RedisProxy;
+    let proxy: ServiceProxy;
 
     /** Resolves once reservations are kept in Redis again. */
     const reservingWorks = () => {
@@ -321,8 +321,8 @@ describe('Reservations (e2e)', () => {
 
     beforeAll(async () => {
       normal = test;
-      proxy = await RedisProxy.start();
-      test = await startTestApp(proxy.url);
+      proxy = await ServiceProxy.start(REDIS_URL);
+      test = await startTestApp({ redisAddress: proxy.url });
     });
 
     afterAll(async () => {

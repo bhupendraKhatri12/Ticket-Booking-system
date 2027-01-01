@@ -3,9 +3,9 @@ import { EventEmitter } from 'node:events';
 import { loadShedding } from './load-shedding.js';
 
 describe('loadShedding', () => {
-  const shed = loadShedding({ maxReads: 1, maxWrites: 1 });
+  const shared = loadShedding({ maxReads: 1, maxWrites: 1, maxLive: 1 });
 
-  const send = (method: string, path = '/api/v1/tickets') => {
+  const send = (method: string, path = '/api/v1/tickets', shed = shared) => {
     const response = Object.assign(new EventEmitter(), {
       status: vi.fn().mockReturnThis(),
       setHeader: vi.fn().mockReturnThis(),
@@ -29,5 +29,14 @@ describe('loadShedding', () => {
 
     first.response.emit('close');
     expect(send('GET').next).toHaveBeenCalled();
+  });
+
+  it('should limit live pages without letting them use up the reads', () => {
+    const shed = loadShedding({ maxReads: 1, maxWrites: 1, maxLive: 1 });
+    const open = (path?: string) => send('GET', path, shed).next;
+
+    expect(open('/api/v1/tickets/live')).toHaveBeenCalled();
+    expect(open('/api/v1/tickets/live')).not.toHaveBeenCalled();
+    expect(open('/api/v1/tickets')).toHaveBeenCalled();
   });
 });

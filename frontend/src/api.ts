@@ -15,6 +15,17 @@ export interface Tier {
   seats: Seat[]
 }
 
+export interface SeatMap {
+  tiers: Tier[]
+  /** The server can't reach its database, and this is what it last knew. */
+  isStale: boolean
+}
+
+/** The first message of a live connection has every tier, later ones only the changed seats. */
+export type SeatUpdate =
+  | (SeatMap & { seats?: undefined })
+  | { tiers?: undefined; seats: Pick<Seat, 'label' | 'available'>[]; isStale: boolean }
+
 export interface BookingRequest {
   userId: string
   seats: string[]
@@ -44,9 +55,15 @@ export class ApiError extends Error {
   }
 }
 
-export async function fetchTiers(): Promise<Tier[]> {
-  const { tiers } = await request<{ tiers: Tier[] }>('/api/v1/tickets')
-  return tiers
+export function fetchSeatMap(): Promise<SeatMap> {
+  return request('/api/v1/tickets')
+}
+
+/** Calls back with every change to the seats. The browser reconnects by itself. */
+export function watchSeatMap(onUpdate: (update: SeatUpdate) => void): EventSource {
+  const source = new EventSource('/api/v1/tickets/live')
+  source.onmessage = ({ data }) => onUpdate(JSON.parse(data))
+  return source
 }
 
 /** Seconds left to pay, or null if the server can't hold seats at the moment. */

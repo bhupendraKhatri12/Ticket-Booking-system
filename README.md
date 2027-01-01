@@ -70,44 +70,84 @@ These backups sit on the same machine as the database. See [Backups](docs/scalin
 
 - **Reserve seats:** click any green seat on the map, then "Reserve". The seats are yours for 10 minutes, and the page counts down.
 - **Failed payment:** reserve a seat, set "Simulated payment" to "Fails" and pay. The seat stays reserved, so you can try again.
-- **Two buyers:** open the page in two windows and pick the same seat in both. Reserve it in one, and within 5 seconds the other says that it can't be booked now.
+- **Two buyers:** open the page in two windows and pick the same seat in both. Reserve it in one, and about a second later the other says that it can't be booked now.
 - **Leaving:** reserve a seat and leave the page open. After 10 minutes the reservation is cancelled, and the seat is free for others.
 - **Redis outage:** run `docker compose stop redis` and buy a ticket. The page says that it can't hold seats, but the sale works. `npm run db:up` starts Redis again.
+- **Database outage:** run `docker compose stop db`. Within about 5 seconds the page warns that the map may be out of date. Run `npm run db:up`, and the warning goes away by itself.
 
 ## System architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     user([User]) --> web["Frontend<br/>React + Vite"]
-    web -->|"/api"| api["Backend<br/>NestJS"]
-    api -->|"who owns a seat"| db[("PostgreSQL")]
-    api -->|"who is buying a seat"| redis[("Redis")]
-    api --> pay["Simulated payment"]
+    web -->|"/api/v1"| limits
+    subgraph api["Backend: NestJS"]
+        limits["Load limits<br/>503 when too busy"]
+        limits --> tickets["Tickets<br/>live seat map"]
+        limits --> reservations["Reservations<br/>10-minute seat locks"]
+        limits --> bookings["Bookings<br/>hold, pay, confirm"]
+        breaker["Circuit breaker<br/>stops calls that keep failing"]
+        health["Health"]
+    end
+    tickets --> breaker
+    reservations --> breaker
+    bookings --> breaker
+    breaker --> db[("PostgreSQL<br/>who owns a seat")]
+    health --> db
+    tickets --> redis[("Redis<br/>who is buying a seat,<br/>and news about seats")]
+    reservations --> redis
+    bookings --> redis
+    bookings --> pay["Simulated payment"]
+    backup["Daily backup<br/>pg_dump"] --> db
 ```
 
-- **Frontend:** shows the hall as a seat map with rows and columns, refreshes it every 5 seconds, and lets buyers reserve seats and pay for them. Dates appear in the visitor's own time zone, and prices are always in US dollars.
+- **Frontend:** shows the hall as a seat map with rows and columns, updates it live, and lets buyers reserve seats and pay for them. Dates appear in the visitor's own time zone, and prices are always in US dollars.
 - **Backend:** checks requests, runs the booking logic and is the only part that talks to PostgreSQL and Redis. It keeps no state of its own, so more copies can be added as traffic grows.
 - **PostgreSQL:** the single source of truth for who owns which seat.
-- **Redis:** remembers for 10 minutes who is buying which seat. Sales continue without it.
+- **Redis:** remembers for 10 minutes who is buying which seat, and tells every backend copy when seats change (pub/sub). Sales continue without it.
+- **Circuit breaker:** when PostgreSQL keeps failing, requests get "try again" at once instead of waiting. The page keeps showing the last known seats.
 - **Simulated payment:** returns success or failure. No real provider is involved.
+- **Daily backup:** a small Docker service that saves the database once a day.
+
+### Backend modules
+
+The backend uses hexagonal (ports and adapters) architecture, following [Brocoders' NestJS boilerplate](https://github.com/brocoders/nestjs-boilerplate). The business rules of a module talk only to ports, which are abstract classes. Adapters behind the ports talk to PostgreSQL, Redis and the payment, so each can be replaced without changing the rules.
+
+| Module | What it does | Ports it uses |
+| --- | --- | --- |
+| [Tickets](api/src/tickets) | Lists every seat with its price and whether it can be booked, and keeps open pages up to date | `TicketRepository`, `SeatLockRepository`, `SeatEvents` |
+| [Reservations](api/src/reservations) | Keeps seats for one buyer for 10 minutes | `SeatLockRepository`, `TicketRepository`, `SeatEvents` |
+| [Bookings](api/src/bookings) | Holds the seats, takes the payment and confirms the sale | `BookingRepository`, `TicketRepository`, `SeatLockRepository`, `PaymentGateway`, `SeatEvents` |
+| [Health](api/src/health) | Tells a load balancer whether this copy can reach the database | None; it asks the database directly |
+
+| Port | Adapter |
+| --- | --- |
+| `TicketRepository`, `BookingRepository` | TypeORM on PostgreSQL, behind the circuit breaker |
+| `SeatLockRepository` | Redis |
+| `SeatEvents` | Redis pub/sub |
+| `PaymentGateway` | Simulated payment |
+
+The folders inside a module are described in [Code layout](docs/architecture.md#code-layout).
 
 ### Project structure
 
 ```text
 .
 ├── api/                  NestJS backend
-│   ├── src/reservations/ 10-minute seat reservations (Redis adapter)
-│   ├── src/bookings/     Booking flow and simulated payment
 │   ├── src/tickets/      Seats and their availability
-│   ├── src/database/     TypeORM setup, migrations and seeds
-│   └── test/             End-to-end tests, including race conditions
+│   ├── src/reservations/ 10-minute seat reservations
+│   ├── src/bookings/     Booking flow and simulated payment
+│   ├── src/health/       Health check
+│   ├── src/config/       App settings, read from the environment
+│   ├── src/database/     TypeORM setup, circuit breaker, migrations and seeds
+│   ├── src/utils/        Load limits and shared validation
+│   └── test/             End-to-end tests, including race conditions, and a load generator
 ├── frontend/             React app
-├── docs/                 How booking works, architecture and requirements
-├── docker-compose.yml    Local PostgreSQL and Redis
+├── docs/                 How booking works, architecture, scaling and requirements
+├── scripts/              Database backup and restore
+├── docker-compose.yml    Local PostgreSQL, Redis and daily backup
 └── package.json          npm workspaces and shared scripts
 ```
-
-The backend uses hexagonal (ports and adapters) architecture, following [Brocoders' NestJS boilerplate](https://github.com/brocoders/nestjs-boilerplate). See [Code layout](docs/architecture.md#code-layout).
 
 ## How double-booking is prevented
 
@@ -131,7 +171,8 @@ The [end-to-end tests](api/test) include 100 people reserving the same seat, 100
 [Scale and availability](docs/scaling.md) is the full design for 1,000,000 daily users, 50,000 at once, 99.99% availability and a booking p95 under 500 ms.
 
 - **Under too much load** the backend refuses the excess at once with "try again", and keeps serving the rest. Page views are limited separately from bookings.
-- **Measured on one laptop:** half of the peak load meets the target. At the full peak it stays up and sells correctly, but refuses about a quarter of views and misses the p95. The full peak needs a CDN, more machines and a load test on real infrastructure.
+- **When PostgreSQL fails** a circuit breaker answers at once, and lets one call through every 5 seconds to find out whether it is back.
+- **Measured on one laptop, before live updates:** half of the peak load meets the target. At the full peak it stays up and sells correctly, but refuses about a quarter of views and misses the p95. The full peak needs a CDN, more machines and a load test on real infrastructure.
 
 ## Decisions and trade-offs
 
@@ -149,7 +190,8 @@ The [end-to-end tests](api/test) include 100 people reserving the same seat, 100
 | General Admission seats are numbered too | One map and one booking flow for every tier | Differs from the usual meaning of general admission, where you sit or stand anywhere |
 | Correctness over availability for bookings | Refusing a sale is better than selling a ticket twice | Bookings would pause briefly while the database fails over |
 | Versioned migrations, run by `npm run db:up` | Every database changes the same, reviewable way | A schema change needs a migration before the backend can use it |
-| Refreshing every 5 seconds instead of live updates | Simple, and easy to cache | The seat map can be a few seconds old; the booking step always checks the real data |
+| Live updates with Redis pub/sub and server-sent events | Buyers see a taken seat within about a second, and only changes are sent | Every open page keeps a connection. Messages can get lost, so the backend also looks every 5 seconds and the page every 30 |
+| A circuit breaker for PostgreSQL, but not for confirming a paid booking | Nobody waits for a database that is down, and a buyer who has paid still gets every chance | After a recovery, it can take about 5 seconds before sales resume |
 | One repo with npm workspaces | One install and one command run everything | Both apps share a lockfile |
 
 ### Known limits
@@ -157,3 +199,4 @@ The [end-to-end tests](api/test) include 100 people reserving the same seat, 100
 - There are no user accounts. The page offers demo users, and the API trusts the `userId` it is sent. One person could also block many seats by making many reservations.
 - There is one event in one demo hall of 12 rows and 20 columns: row A is Front Row, row B is VIP, and rows C to L are General Admission.
 - The frontend has no automated tests.
+- A payment has no time limit. With a real provider it would need one, and a check afterwards whether the money was taken.

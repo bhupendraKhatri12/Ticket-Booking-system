@@ -7,28 +7,26 @@ import {
 } from 'node:net';
 
 /**
- * - down: every connection is refused, as if Redis had stopped.
- * - silent: Redis gets every command, but its answers never arrive.
+ * - down: every connection is refused, as if the service had stopped.
+ * - silent: it gets every command, but its answers never arrive.
  */
-export type RedisState = 'working' | 'down' | 'silent';
+export type ServiceState = 'working' | 'down' | 'silent';
 
 /**
- * Passes everything on to the real Redis, until a test breaks the connection.
- * Only the app that uses this address notices, so your Redis keeps running.
+ * Passes everything on to the real Redis or PostgreSQL, until a test breaks the
+ * connection. Only the app that uses this address notices, so yours keep running.
  */
-export class RedisProxy {
-  private state: RedisState = 'working';
+export class ServiceProxy {
+  private state: ServiceState = 'working';
   private readonly sockets = new Set<Socket>();
   private readonly server: Server;
 
-  private constructor(private readonly redisUrl: URL) {
+  private constructor(private readonly target: URL) {
     this.server = createServer((app) => this.pass(app));
   }
 
-  static async start(
-    redisAddress = process.env.REDIS_URL ?? 'redis://localhost:6380',
-  ): Promise<RedisProxy> {
-    const proxy = new RedisProxy(new URL(redisAddress));
+  static async start(address: string): Promise<ServiceProxy> {
+    const proxy = new ServiceProxy(new URL(address));
     await new Promise<void>((resolve) =>
       proxy.server.listen(0, '127.0.0.1', resolve),
     );
@@ -36,15 +34,15 @@ export class RedisProxy {
   }
 
   get url(): string {
-    const url = new URL(this.redisUrl);
+    const url = new URL(this.target);
     url.hostname = '127.0.0.1';
     url.port = String((this.server.address() as AddressInfo).port);
     return url.toString();
   }
 
-  set(state: RedisState) {
+  set(state: ServiceState) {
     this.state = state;
-    // A silent Redis keeps its connections open. That is what makes it tricky.
+    // A silent service keeps its connections open. That is what makes it tricky.
     if (state !== 'silent') {
       this.disconnectAll();
     }
@@ -60,19 +58,16 @@ export class RedisProxy {
       app.destroy();
       return;
     }
-    const redis = connect(
-      Number(this.redisUrl.port || 6379),
-      this.redisUrl.hostname,
-    );
-    app.on('data', (command) => redis.write(command));
-    redis.on('data', (answer) => {
+    const service = connect(Number(this.target.port), this.target.hostname);
+    app.on('data', (command) => service.write(command));
+    service.on('data', (answer) => {
       if (this.state !== 'silent') {
         app.write(answer);
       }
     });
     for (const [socket, other] of [
-      [app, redis],
-      [redis, app],
+      [app, service],
+      [service, app],
     ]) {
       this.sockets.add(socket);
       socket.on('error', () => {}); // always followed by 'close'

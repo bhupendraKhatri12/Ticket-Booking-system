@@ -5,4 +5,5 @@ export type AppConfig = {
   corsOrigins: string[];
   maxConcurrentReads: number;
   maxConcurrentWrites: number;
+  maxLiveConnections: number;
 };

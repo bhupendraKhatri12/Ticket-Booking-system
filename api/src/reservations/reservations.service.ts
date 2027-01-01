@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { SeatEvents } from '../tickets/infrastructure/events/seat-events.js';
 import { TicketRepository } from '../tickets/infrastructure/persistence/ticket.repository.js';
 import {
   missingFrom,
@@ -13,6 +14,7 @@ export class ReservationsService {
   constructor(
     private readonly ticketRepository: TicketRepository,
     private readonly seatLockRepository: SeatLockRepository,
+    private readonly seatEvents: SeatEvents,
   ) {}
 
   /**
@@ -36,11 +38,13 @@ export class ReservationsService {
       await this.seatLockRepository.unlock(id, seats);
       throw error;
     }
+    this.seatEvents.publish();
     return { id, seats, secondsLeft };
   }
 
   async cancel(id: string, seats: string[]): Promise<void> {
     await this.seatLockRepository.unlock(id, seats);
+    this.seatEvents.publish();
   }
 
   private async checkUnsold(seats: string[]) {
