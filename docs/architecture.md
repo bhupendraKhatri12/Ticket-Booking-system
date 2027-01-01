@@ -6,12 +6,38 @@ This is the design for the [requirements](requirement.md). For how a seat is res
 
 ## Contents
 
+- [Code layout](#code-layout)
 - [Data model](#data-model)
 - [API](#api)
 - [Booking and double-booking prevention](#booking-and-double-booking-prevention)
 - [Availability: 99.99%](#availability-9999)
 - [Scale: 1,000,000 daily users](#scale-1000000-daily-users)
 - [Performance: p95 under 500 ms](#performance-p95-under-500-ms)
+
+## Code layout
+
+The backend follows the hexagonal (ports and adapters) layout of [Brocoders' NestJS boilerplate](https://github.com/brocoders/nestjs-boilerplate/blob/main/docs/architecture.md). Each feature (`tickets`, `reservations`, `bookings`) looks like this:
+
+```text
+<feature>/
+├── domain/                   plain classes, no database code
+├── dto/                      request shapes and their validation
+├── infrastructure/
+│   └── persistence/
+│       ├── <name>.repository.ts   port: what the feature needs
+│       └── relational/            adapter: entities, mappers, repositories
+├── <feature>.controller.ts
+├── <feature>.service.ts      business rules; talks to ports only
+└── <feature>.module.ts
+```
+
+| Port | Adapter |
+| --- | --- |
+| `TicketRepository`, `BookingRepository` | TypeORM on PostgreSQL |
+| `SeatLockRepository` | Redis |
+| `PaymentGateway` | Simulated payment |
+
+Not every feature has every folder: `reservations` keeps its data in Redis, so it has no relational adapter.
 
 ## Data model
 
@@ -49,7 +75,7 @@ erDiagram
 ```
 
 - Every ticket is one seat with its own row in the table, including General Admission. It has a single `booking_id`, so a seat can't belong to two bookings.
-- The demo hall has 12 rows of 20 seats: row A is Front Row, row B is VIP, and rows C to L are General Admission. The layout is set in [schema.ts](../api/src/database/schema.ts), and the page draws whatever rows and columns the API returns.
+- The demo hall has 12 rows of 20 seats: row A is Front Row, row B is VIP, and rows C to L are General Admission. The layout is set in [ticket-seed.service.ts](../api/src/database/seeds/relational/ticket/ticket-seed.service.ts), and the page draws whatever rows and columns the API returns.
 - Check constraints stop impossible states, such as a ticket that is available but has a booking.
 - Prices are stored in whole US cents to avoid rounding errors.
 - Times are stored in UTC and shown in the user's local time zone.
@@ -59,17 +85,17 @@ erDiagram
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /api/tickets` | Tiers, prices and every seat with its row, number and availability; reserved seats are not available |
-| `PUT /api/reservations/:id` | Reserves the chosen seats for 10 minutes; the client makes up the id, a UUID |
-| `DELETE /api/reservations/:id?seats=B7,B8` | Cancels a reservation |
-| `POST /api/bookings` | Pays for the chosen seats; requires an `Idempotency-Key` header |
-| `GET /api/bookings/:id` | One booking and its tickets |
-| `GET /api/health` | Whether this backend copy can reach the database |
+| `GET /api/v1/tickets` | Tiers, prices and every seat with its row, number and availability; reserved seats are not available |
+| `PUT /api/v1/reservations/:id` | Reserves the chosen seats for 10 minutes; the client makes up the id, a UUID |
+| `DELETE /api/v1/reservations/:id?seats=B7,B8` | Cancels a reservation |
+| `POST /api/v1/bookings` | Pays for the chosen seats; requires an `Idempotency-Key` header |
+| `GET /api/v1/bookings/:id` | One booking and its tickets |
+| `GET /api/v1/health` | Whether this backend copy can reach the database |
 
 Example request:
 
 ```bash
-curl -X POST http://localhost:3000/api/bookings \
+curl -X POST http://localhost:3000/api/v1/bookings \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: my-first-booking' \
   -d '{"userId": "user-1", "seats": ["B7", "B8"], "paymentOutcome": "success"}'
@@ -81,7 +107,8 @@ When a reservation or booking doesn't go through, the response has a `code`:
 
 | Status | Code | Meaning |
 | --- | --- | --- |
-| 400 | none | The request or the `Idempotency-Key` header is missing or invalid |
+| 400 | none | The `Idempotency-Key` header is missing or invalid, or an id in the URL isn't a UUID |
+| 422 | none | The request body or query is invalid; `errors` names each field |
 | 400 | `UNKNOWN_SEATS` | A chosen seat doesn't exist in this hall |
 | 402 | `PAYMENT_FAILED` | The simulated payment failed. A reservation stays, so the buyer can try again |
 | 409 | `SEATS_TAKEN` | Someone else has bought or reserved at least one of the seats, listed in `seats`; nothing was reserved, booked or charged |

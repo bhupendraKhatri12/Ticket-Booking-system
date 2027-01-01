@@ -1,12 +1,20 @@
 import { Module } from '@nestjs/common';
-import { ReservationsModule } from '../reservations/reservations.module.js';
+import { RedisSeatLockPersistenceModule } from '../reservations/infrastructure/persistence/redis/redis-persistence.module.js';
+import { RelationalTicketPersistenceModule } from '../tickets/infrastructure/persistence/relational/relational-persistence.module.js';
 import { BookingsController } from './bookings.controller.js';
 import { BookingsService } from './bookings.service.js';
-import { PaymentService } from './payment.service.js';
+import { SimulatedPaymentModule } from './infrastructure/payment/simulated/simulated-payment.module.js';
+import { RelationalBookingPersistenceModule } from './infrastructure/persistence/relational/relational-persistence.module.js';
 
 @Module({
-  imports: [ReservationsModule],
+  imports: [
+    RelationalBookingPersistenceModule,
+    RelationalTicketPersistenceModule,
+    RedisSeatLockPersistenceModule,
+    SimulatedPaymentModule,
+  ],
   controllers: [BookingsController],
-  providers: [BookingsService, PaymentService],
+  providers: [BookingsService],
+  exports: [BookingsService, RelationalBookingPersistenceModule],
 })
 export class BookingsModule {}

@@ -27,12 +27,13 @@ npm run db:up
 npm run dev
 ```
 
-Then open <http://localhost:5173>. The backend creates the tables and adds the demo seats the first time it starts.
+Then open <http://localhost:5173>. `npm run db:up` creates the tables (a TypeORM migration) and adds the demo seats.
 
 | Part | Address |
 | --- | --- |
 | Frontend | <http://localhost:5173> |
-| Backend API | <http://localhost:3000/api> |
+| Backend API | <http://localhost:3000/api/v1> |
+| API reference (Swagger) | <http://localhost:3000/docs> |
 | PostgreSQL | `localhost:5433` |
 | Redis | `localhost:6380` |
 
@@ -51,8 +52,6 @@ Run these from the root:
 | `npm run lint` | Lints both apps |
 | `npm run dev:api` | Starts only the backend |
 | `npm run dev:frontend` | Starts only the frontend |
-
-After `npm run db:reset`, restart `npm run dev` so that the tables are created again.
 
 ### Things to try
 
@@ -84,16 +83,18 @@ flowchart LR
 ```text
 .
 ├── api/                  NestJS backend
-│   ├── src/reservations/ 10-minute seat reservations in Redis
+│   ├── src/reservations/ 10-minute seat reservations (Redis adapter)
 │   ├── src/bookings/     Booking flow and simulated payment
 │   ├── src/tickets/      Seats and their availability
-│   ├── src/database/     Connection, transactions and schema
+│   ├── src/database/     TypeORM setup, migrations and seeds
 │   └── test/             End-to-end tests, including race conditions
 ├── frontend/             React app
 ├── docs/                 How booking works, architecture and requirements
 ├── docker-compose.yml    Local PostgreSQL and Redis
 └── package.json          npm workspaces and shared scripts
 ```
+
+The backend uses hexagonal (ports and adapters) architecture, following [Brocoders' NestJS boilerplate](https://github.com/brocoders/nestjs-boilerplate). See [Code layout](docs/architecture.md#code-layout).
 
 ## How double-booking is prevented
 
@@ -125,7 +126,7 @@ These parts are a design, not something this repo runs. [Architecture](docs/arch
 | Decision | Why | What it costs |
 | --- | --- | --- |
 | PostgreSQL | Transactions and row locks prevent double-booking directly | One main database handles all writes for an event |
-| SQL without an ORM | The locking is the core of the app, so it should be easy to see and review | Queries and row types are written by hand |
+| TypeORM behind a repository port | The business logic doesn't depend on the database, and the locking stays in one adapter | Mappers to maintain, and the locking is less obvious than in plain SQL |
 | One row per seat | Simple to lock, and the database itself allows only one booking per seat | More rows than keeping a count per tier |
 | Wait for a locked seat instead of skipping it | If the other booking falls through, the seat is still sold to someone | Many buyers after one seat queue briefly, and everyone must lock seats in the same order to avoid deadlocks |
 | Reservations in Redis | Fast, and each one deletes itself after 10 minutes, so a buyer who leaves can't block a seat | One more service to run, and reservations are lost if it restarts |
@@ -135,7 +136,7 @@ These parts are a design, not something this repo runs. [Architecture](docs/arch
 | Buyers choose exact seats on a map | Familiar from cinema booking, and buyers know where they will sit | Popular seats attract many buyers at once, and those who miss out must choose again |
 | General Admission seats are numbered too | One map and one booking flow for every tier | Differs from the usual meaning of general admission, where you sit or stand anywhere |
 | Correctness over availability for bookings | Refusing a sale is better than selling a ticket twice | Bookings would pause briefly while the database fails over |
-| Tables created when the backend starts | Fewer steps to run the project | A production system would need versioned migrations |
+| Versioned migrations, run by `npm run db:up` | Every database changes the same, reviewable way | A schema change needs a migration before the backend can use it |
 | Refreshing every 5 seconds instead of live updates | Simple, and easy to cache | The seat map can be a few seconds old; the booking step always checks the real data |
 | One repo with npm workspaces | One install and one command run everything | Both apps share a lockfile |
 

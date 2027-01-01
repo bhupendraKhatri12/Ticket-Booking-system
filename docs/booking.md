@@ -98,7 +98,7 @@ The countdown on the page is only for the buyer. The backend ends the reservatio
 ## Step 1: reserve
 
 ```bash
-curl -X PUT localhost:3000/api/reservations/11111111-1111-4111-8111-111111111111 \
+curl -X PUT localhost:3000/api/v1/reservations/11111111-1111-4111-8111-111111111111 \
   -H 'Content-Type: application/json' \
   -d '{"seats": ["B7", "B8"]}'
 ```
@@ -107,7 +107,7 @@ curl -X PUT localhost:3000/api/reservations/11111111-1111-4111-8111-111111111111
 { "id": "11111111-1111-4111-8111-111111111111", "seats": ["B7", "B8"], "secondsLeft": 600 }
 ```
 
-The code is in [reservations.service.ts](../api/src/reservations/reservations.service.ts) and [seat-locks.service.ts](../api/src/reservations/seat-locks.service.ts).
+The code is in [reservations.service.ts](../api/src/reservations/reservations.service.ts) and the [Redis adapter](../api/src/reservations/infrastructure/persistence/redis/repositories/seat-lock.repository.ts).
 
 ### One lock per seat
 
@@ -141,7 +141,7 @@ After locking, the backend asks PostgreSQL whether the seats are still unsold. T
 ### Cancel
 
 ```bash
-curl -X DELETE 'localhost:3000/api/reservations/11111111-1111-4111-8111-111111111111?seats=B7,B8'
+curl -X DELETE 'localhost:3000/api/v1/reservations/11111111-1111-4111-8111-111111111111?seats=B7,B8'
 ```
 
 A lock is removed only if it still belongs to that reservation. Otherwise a late cancel could remove the lock of the next buyer.
@@ -149,13 +149,13 @@ A lock is removed only if it still belongs to that reservation. Otherwise a late
 ## Step 2: pay
 
 ```bash
-curl -X POST localhost:3000/api/bookings \
+curl -X POST localhost:3000/api/v1/bookings \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: my-first-booking' \
   -d '{"userId": "user-1", "seats": ["B7", "B8"], "reservationId": "11111111-1111-4111-8111-111111111111"}'
 ```
 
-The code is in [bookings.service.ts](../api/src/bookings/bookings.service.ts). The queries below are shortened versions of it.
+The steps are in [bookings.service.ts](../api/src/bookings/bookings.service.ts) and the database work in the [relational booking repository](../api/src/bookings/infrastructure/persistence/relational/repositories/booking.repository.ts). It uses TypeORM; the SQL below shows what it does, in shortened form.
 
 ### Refuse seats that someone else reserved
 

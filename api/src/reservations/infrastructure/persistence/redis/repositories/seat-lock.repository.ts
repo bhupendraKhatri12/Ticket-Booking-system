@@ -4,12 +4,14 @@ import {
   OnApplicationShutdown,
   OnModuleInit,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Redis, ReplyError } from 'ioredis';
-
-const DEFAULT_URL = 'redis://localhost:6380';
-
-/** How long a buyer has to pay. After this, the seats are free again. */
-export const RESERVATION_SECONDS = 600;
+import type { AllConfigType } from '../../../../../config/config.type.js';
+import {
+  RESERVATION_SECONDS,
+  type LockResult,
+  type SeatLockRepository,
+} from '../../seat-lock.repository.js';
 
 /**
  * Locks every seat for one reservation, or none of them.
@@ -55,13 +57,6 @@ const UNLOCK_SCRIPT = `
 
 const keyOf = (seat: string) => `seat-lock:${seat}`;
 
-export interface LockResult {
-  /** Seats that another reservation has. If there are any, nothing was locked. */
-  taken: string[];
-  /** Time until the locks delete themselves. Null if Redis didn't answer. */
-  secondsLeft: number | null;
-}
-
 /**
  * Talks to Redis, which remembers who is buying which seat right now.
  *
@@ -70,20 +65,27 @@ export interface LockResult {
  * settings below make sure that an outage doesn't slow requests down.
  */
 @Injectable()
-export class SeatLocksService implements OnModuleInit, OnApplicationShutdown {
-  private readonly logger = new Logger(SeatLocksService.name);
-  private readonly redis = new Redis(process.env.REDIS_URL ?? DEFAULT_URL, {
-    lazyConnect: true,
-    connectTimeout: 1_000,
-    // While disconnected, fail at once instead of saving commands for later.
-    enableOfflineQueue: false,
-    // If Redis is connected but silent for a second, treat it as down. Don't make
-    // this much shorter: these timers also run out when this process is busy, and
-    // it would then ignore reservations although Redis is fine.
-    commandTimeout: 1_000,
-    socketTimeout: 1_000,
-    retryStrategy: () => 1_000,
-  });
+export class SeatLockRedisRepository
+  implements SeatLockRepository, OnModuleInit, OnApplicationShutdown
+{
+  private readonly logger = new Logger(SeatLockRedisRepository.name);
+  private readonly redis: Redis;
+
+  constructor(configService: ConfigService<AllConfigType>) {
+    const url = configService.getOrThrow('redis.url', { infer: true });
+    this.redis = new Redis(url, {
+      lazyConnect: true,
+      connectTimeout: 1_000,
+      // While disconnected, fail at once instead of saving commands for later.
+      enableOfflineQueue: false,
+      // If Redis is connected but silent for a second, treat it as down. Don't make
+      // this much shorter: these timers also run out when this process is busy, and
+      // it would then ignore reservations although Redis is fine.
+      commandTimeout: 1_000,
+      socketTimeout: 1_000,
+      retryStrategy: () => 1_000,
+    });
+  }
 
   async onModuleInit() {
     // The client reports every failed attempt to reconnect. Log only the changes.
@@ -139,7 +141,10 @@ export class SeatLocksService implements OnModuleInit, OnApplicationShutdown {
   }
 
   /** Which of these seats are locked, not counting the given reservation's own. */
-  lockedByOthers(seats: string[], reservationId?: string): Promise<string[]> {
+  findLockedByOthers(
+    seats: string[],
+    reservationId?: string,
+  ): Promise<string[]> {
     return this.ask<string[]>([], async () => {
       const owners = await this.redis.mget(seats.map(keyOf));
       return seats.filter((_, i) => owners[i] && owners[i] !== reservationId);

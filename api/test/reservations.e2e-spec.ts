@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PaymentService } from '../src/bookings/payment.service.js';
-import { SeatLocksService } from '../src/reservations/seat-locks.service.js';
+import { PaymentGateway } from '../src/bookings/infrastructure/payment/payment.gateway.js';
+import { SeatLockRepository } from '../src/reservations/infrastructure/persistence/seat-lock.repository.js';
 import { RedisProxy } from './redis-proxy.js';
 import { startTestApp, type TestApp } from './start-test-app.js';
 
@@ -26,7 +26,7 @@ describe('Reservations (e2e)', () => {
     seats: string[],
     id: string = randomUUID(),
   ): Promise<Reply> => {
-    const response = await fetch(`${test.url}/api/reservations/${id}`, {
+    const response = await fetch(`${test.url}/api/v1/reservations/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ seats }),
@@ -38,7 +38,7 @@ describe('Reservations (e2e)', () => {
   };
 
   const cancel = async (id: string, seats: string[]) => {
-    const url = `${test.url}/api/reservations/${id}?seats=${seats.join(',')}`;
+    const url = `${test.url}/api/v1/reservations/${id}?seats=${seats.join(',')}`;
     return (await fetch(url, { method: 'DELETE' })).status;
   };
 
@@ -49,7 +49,7 @@ describe('Reservations (e2e)', () => {
       ...rest
     }: { key?: string; reservationId?: string; paymentOutcome?: string } = {},
   ): Promise<Reply> => {
-    const response = await fetch(`${test.url}/api/bookings`, {
+    const response = await fetch(`${test.url}/api/v1/bookings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify({ userId: 'user-1', seats, ...rest }),
@@ -76,7 +76,7 @@ describe('Reservations (e2e)', () => {
     await test?.stop();
   });
 
-  it('reserves the chosen seats and shows them as taken to everyone', async () => {
+  it('should reserve the chosen seats and show them as taken to everyone', async () => {
     const id = randomUUID();
     const { status, body } = await reserve(['A8', 'A7'], id);
 
@@ -90,7 +90,7 @@ describe('Reservations (e2e)', () => {
     expect(free).not.toContain('A7');
   });
 
-  it('gives a seat to only one of 100 people', async () => {
+  it('should give a seat to only one of 100 people', async () => {
     const replies = await Promise.all(
       Array.from({ length: 100 }, () => reserve(['B7'])),
     );
@@ -101,7 +101,7 @@ describe('Reservations (e2e)', () => {
     ).toHaveLength(99);
   });
 
-  it('never reserves part of an order, or a seat twice, when orders overlap', async () => {
+  it('should never reserve part of an order, or a seat twice, when orders overlap', async () => {
     // Person n wants seats n, n+1 and n+2, so everyone overlaps with others.
     const replies = await Promise.all(
       Array.from({ length: 90 }, (_, i) =>
@@ -120,7 +120,7 @@ describe('Reservations (e2e)', () => {
     );
   });
 
-  it("says that a seat can't be booked, but not that it is only reserved", async () => {
+  it("should say that a seat can't be booked, but not that it is only reserved", async () => {
     await reserve(['D7']);
     const { status, body } = await reserve(['D6', 'D7']);
 
@@ -133,7 +133,7 @@ describe('Reservations (e2e)', () => {
     });
   });
 
-  it('refuses a sold seat, and leaves the rest of the order free', async () => {
+  it('should refuse a sold seat, and leave the rest of the order free', async () => {
     expect((await buy(['E7'])).status).toBe(201);
     const { status, body } = await reserve(['E7', 'E8']);
 
@@ -143,8 +143,8 @@ describe('Reservations (e2e)', () => {
     expect((await reserve(['E8'])).status).toBe(200);
   });
 
-  it('refuses a seat that is sold just before it is locked', async () => {
-    const locks = test.app.get(SeatLocksService);
+  it('should refuse a seat that is sold just before it is locked', async () => {
+    const locks = test.app.get(SeatLockRepository);
     const lock = locks.lock.bind(locks);
     vi.spyOn(locks, 'lock').mockImplementationOnce(async (id, seats) => {
       expect((await buy(['F7'])).status).toBe(201);
@@ -154,7 +154,7 @@ describe('Reservations (e2e)', () => {
     expect((await reserve(['F7'])).status).toBe(409);
   });
 
-  it('frees the seats if the buyer freezes or leaves', async () => {
+  it('should free the seats if the buyer freezes or leaves', async () => {
     await reserve(['G7']);
     expect(await test.available('G')).not.toContain('G7');
 
@@ -165,7 +165,7 @@ describe('Reservations (e2e)', () => {
     expect((await reserve(['G7'])).status).toBe(200);
   });
 
-  it('returns the same reservation, with no extra time, when repeated', async () => {
+  it('should return the same reservation, with no extra time, when repeated', async () => {
     const id = randomUUID();
     await reserve(['H7'], id);
     await setMsLeft('H7', 5_000);
@@ -175,7 +175,7 @@ describe('Reservations (e2e)', () => {
     expect(body.secondsLeft).toBeLessThanOrEqual(5);
   });
 
-  it('frees the seats when the buyer cancels, but nobody else can', async () => {
+  it('should free the seats when the buyer cancels, but nobody else can', async () => {
     const id = randomUUID();
     await reserve(['I7', 'I8'], id);
 
@@ -187,8 +187,8 @@ describe('Reservations (e2e)', () => {
   });
 
   describe('paying', () => {
-    it('sells a reserved seat only to the person who reserved it', async () => {
-      const charge = vi.spyOn(test.app.get(PaymentService), 'charge');
+    it('should sell a reserved seat only to the person who reserved it', async () => {
+      const charge = vi.spyOn(test.app.get(PaymentGateway), 'charge');
       const reservationId = randomUUID();
       await reserve(['K1', 'K2'], reservationId);
 
@@ -208,7 +208,7 @@ describe('Reservations (e2e)', () => {
       expect(charge).toHaveBeenCalledOnce();
     });
 
-    it('sells nothing if someone else reserved one of the seats', async () => {
+    it('should sell nothing if someone else reserved one of the seats', async () => {
       await reserve(['K4']);
       const { status, body } = await buy(['K3', 'K4', 'K5']);
 
@@ -219,7 +219,7 @@ describe('Reservations (e2e)', () => {
       );
     });
 
-    it('keeps the reservation if the payment fails, without extra time', async () => {
+    it('should keep the reservation if the payment fails, without extra time', async () => {
       const reservationId = randomUUID();
       await reserve(['K7'], reservationId);
       await setMsLeft('K7', 60_000);
@@ -237,8 +237,8 @@ describe('Reservations (e2e)', () => {
       expect((await buy(['K7'], { reservationId })).status).toBe(201);
     });
 
-    it('refuses a late buyer if someone else has reserved the seat since', async () => {
-      const charge = vi.spyOn(test.app.get(PaymentService), 'charge');
+    it('should refuse a late buyer if someone else has reserved the seat since', async () => {
+      const charge = vi.spyOn(test.app.get(PaymentGateway), 'charge');
       const late = randomUUID();
       await reserve(['K9'], late);
       await setMsLeft('K9', 50);
@@ -251,7 +251,7 @@ describe('Reservations (e2e)', () => {
       expect((await buy(['K9'], { reservationId: next })).status).toBe(201);
     });
 
-    it('still sells to a late buyer if nobody else took the seat', async () => {
+    it('should still sell to a late buyer if nobody else took the seat', async () => {
       const reservationId = randomUUID();
       await reserve(['K11'], reservationId);
       await setMsLeft('K11', 50);
@@ -260,7 +260,7 @@ describe('Reservations (e2e)', () => {
       expect((await buy(['K11'], { reservationId })).status).toBe(201);
     });
 
-    it('repeats the original answer, even if the seat is reserved by now', async () => {
+    it('should repeat the original answer, even if the seat is reserved by now', async () => {
       const order = { key: randomUUID(), paymentOutcome: 'failure' };
       expect((await buy(['K13'], order)).status).toBe(402);
       await reserve(['K13']);
@@ -282,7 +282,7 @@ describe('Reservations (e2e)', () => {
       test = normal;
     });
 
-    it('keeps selling, and still sells a seat to only one of 50 buyers', async () => {
+    it('should keep selling, and still sell a seat to only one of 50 buyers', async () => {
       const buyers = Array.from({ length: 50 }, () => randomUUID());
       for (const { status, body } of await Promise.all(
         buyers.map((id) => reserve(['L7'], id)),
@@ -335,9 +335,9 @@ describe('Reservations (e2e)', () => {
       { state: 'down', seat: 'C7' },
       { state: 'silent', seat: 'D7' },
     ] as const)(
-      'still sells the seat once, without a long wait, when Redis is $state',
+      'should still sell the seat once, without a long wait, when Redis is $state',
       async ({ state, seat }) => {
-        const charge = vi.spyOn(test.app.get(PaymentService), 'charge');
+        const charge = vi.spyOn(test.app.get(PaymentGateway), 'charge');
         const reservationId = randomUUID();
         const reserved = await reserve([seat], reservationId);
         expect(reserved.body.secondsLeft).toBeGreaterThan(0);
@@ -371,10 +371,10 @@ describe('Reservations (e2e)', () => {
     );
   });
 
-  it('rejects invalid requests', async () => {
+  it('should reject invalid requests', async () => {
     expect((await reserve(['J7'], 'not-an-id')).status).toBe(400);
-    expect((await reserve([])).status).toBe(400);
-    expect(await cancel(randomUUID(), [])).toBe(400);
+    expect((await reserve([])).status).toBe(422);
+    expect(await cancel(randomUUID(), [])).toBe(422);
     expect(await cancel('not-an-id', ['J7'])).toBe(400);
 
     const { status, body } = await reserve(['J7', 'Z99']);
